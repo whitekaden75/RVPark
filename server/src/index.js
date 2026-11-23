@@ -1,4 +1,5 @@
 import cors from "cors";
+import { resolveStripePayment, loadBankPaymentStatuses } from "./bank-payment-status.js";
 import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import dotenv from "dotenv";
 import express from "express";
@@ -2305,6 +2306,8 @@ async function applyStripePaymentSettlement(client, paymentRecord, details) {
 }
 
 async function applyStripePaymentStateUpdate(client, paymentRecord, details) {
+  if (paymentRecord.payment_status === "paid" ||
+      (paymentRecord.payment_status === "failed" && details.paymentStatus === "processing")) return;
   await client.query(
     `
       UPDATE stripe_payment_records
@@ -2392,18 +2395,11 @@ async function finalizePublicBookingCheckout(client, checkout, session) {
     typeof session.customer === "string"
       ? session.customer
       : session.customer?.id || checkout.stripe_customer_id || null;
-  let stripePaymentMethod = null;
-
-  if (stripePaymentIntentId) {
-    const paymentIntent = await stripe.paymentIntents.retrieve(
-      stripePaymentIntentId,
-      { expand: ["payment_method"] }
-    );
-    stripePaymentMethod =
-      typeof paymentIntent.payment_method === "object"
-        ? paymentIntent.payment_method
-        : null;
-  }
+  const paymentState = await resolveStripePayment(stripe, { session });
+  const isPaid = paymentState.status === "paid";
+  if (!isPaid && paymentState.status !== "processing") return null;
+  const stripePaymentMethod = typeof paymentState.paymentIntent?.payment_method === "object"
+    ? paymentState.paymentIntent.payment_method : null;
 
   const cardDetails = stripePaymentMethod?.card || null;
   const bankDetails = stripePaymentMethod?.us_bank_account || null;
@@ -2539,7 +2535,7 @@ async function finalizePublicBookingCheckout(client, checkout, session) {
       Boolean(payload.slidePassengerSide),
       Number(payload.rigLengthFeet),
       publicReservationNotes,
-      Number(checkout.amount_cents) / 100,
+      isPaid ? Number(checkout.amount_cents) / 100 : 0,
       checkout.payment_method_type === "card" ? "card" : "bank",
       normalizeRequestedDiscounts(payload.discounts)
     ]
@@ -2579,8 +2575,8 @@ async function finalizePublicBookingCheckout(client, checkout, session) {
         checkout_status
       )
       VALUES (
-        $1, $2, $3, $4, 'usd', 'paid', FALSE, $5, $6, $7, $8, $9, $10,
-        $11, $12, CASE WHEN $13::timestamptz IS NOT NULL THEN NOW() ELSE NULL END, $13, $4, NOW(), $14
+        $1, $2, $3, $4, 'usd', $15, FALSE, $5, $6, $7, $8, $9, $10,
+        $11, $12, CASE WHEN $13::timestamptz IS NOT NULL THEN NOW() ELSE NULL END, $13, CASE WHEN $15 = 'paid' THEN $4 ELSE 0 END, CASE WHEN $15 = 'paid' THEN NOW() ELSE NULL END, $14
       )
       RETURNING id
     `,
@@ -2598,7 +2594,8 @@ async function finalizePublicBookingCheckout(client, checkout, session) {
       cardDetails?.exp_month || null,
       cardDetails?.exp_year || null,
       checkout.payment_method_storage_consent_at,
-      session.status || "complete"
+      session.status || "complete",
+      paymentState.status
     ]
   );
 
@@ -2616,7 +2613,7 @@ async function finalizePublicBookingCheckout(client, checkout, session) {
     });
   }
 
-  await insertReservationPaymentEvent(client, {
+  if (isPaid) await insertReservationPaymentEvent(client, {
     reservationId,
     stripePaymentRecordId: paymentRecordResult.rows[0].id,
     amount: Number(checkout.amount_cents) / 100,
@@ -2634,7 +2631,7 @@ async function finalizePublicBookingCheckout(client, checkout, session) {
         stripe_payment_intent_id = $2,
         payment_status = 'completed',
         reservation_id = $3,
-        paid_at = COALESCE(paid_at, NOW()),
+        paid_at = CASE WHEN $4::boolean THEN COALESCE(paid_at, NOW()) ELSE paid_at END,
         completed_at = NOW(),
         updated_at = NOW(),
         last_error_message = NULL
@@ -2643,7 +2640,8 @@ async function finalizePublicBookingCheckout(client, checkout, session) {
     [
       checkout.id,
       typeof session.payment_intent === "string" ? session.payment_intent : null,
-      reservationId
+      reservationId,
+      isPaid
     ]
   );
 
@@ -2762,7 +2760,7 @@ async function handleStripeWebhookEvent(event) {
           [session.id]
         );
 
-        if (publicCheckoutResult.rowCount > 0) {
+        if (publicCheckoutResult.rowCount > 0 && !publicCheckoutResult.rows[0].reservation_id) {
           const publicCheckout = publicCheckoutResult.rows[0];
 
           if (shouldFinalizePublicBookingCheckout(publicCheckout, session)) {
@@ -2800,16 +2798,16 @@ async function handleStripeWebhookEvent(event) {
         });
 
         if (paymentRecord) {
-          if (session.payment_status === "paid") {
+          updatedReservationId = paymentRecord.reservation_id;
+          const state = await resolveStripePayment(stripe, { session });
+          if (state.status === "paid") {
             await applyStripePaymentSettlement(client, paymentRecord, {
               paymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : null,
               chargeId: null,
-              paymentStatus: session.payment_status || "paid",
+              paymentStatus: "paid",
               checkoutStatus: session.status || null,
               customerEmail: session.customer_details?.email || null,
-              paymentMethodType: Array.isArray(session.payment_method_types)
-                ? session.payment_method_types[0] || null
-                : null,
+              paymentMethodType: state.methodType,
               amountReceivedCents:
                 Number.isFinite(session.amount_total) ? Number(session.amount_total) : null,
               paidAt: session.status === "complete" ? new Date().toISOString() : null,
@@ -2822,14 +2820,12 @@ async function handleStripeWebhookEvent(event) {
             await applyStripePaymentStateUpdate(client, paymentRecord, {
               paymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : null,
               chargeId: null,
-              paymentStatus: session.payment_status || "unpaid",
+              paymentStatus: state.status,
               checkoutStatus: session.status || null,
               customerEmail: session.customer_details?.email || null,
-              paymentMethodType: Array.isArray(session.payment_method_types)
-                ? session.payment_method_types[0] || null
-                : null,
+              paymentMethodType: state.methodType,
               amountReceivedCents:
-                Number.isFinite(session.amount_total) ? Number(session.amount_total) : null,
+                Number(state.paymentIntent?.amount_received || 0),
               failedAt: null,
               expiredAt: null,
               errorMessage: null,
@@ -2837,6 +2833,7 @@ async function handleStripeWebhookEvent(event) {
               eventType: event.type,
               eventCreatedAt
             });
+            updatedReservationId = paymentRecord.reservation_id;
           }
         }
 
@@ -2856,25 +2853,8 @@ async function handleStripeWebhookEvent(event) {
           [session.id]
         );
 
-        if (publicCheckoutResult.rowCount > 0) {
+        if (publicCheckoutResult.rowCount > 0 && !publicCheckoutResult.rows[0].reservation_id) {
           const publicCheckout = publicCheckoutResult.rows[0];
-
-          if (
-            publicCheckout.reservation_id &&
-            publicCheckout.payment_method_type === "us_bank_account"
-          ) {
-            await client.query(
-              `
-                UPDATE public_booking_checkouts
-                SET
-                  last_error_message = 'The bank transfer later failed; the reservation remains active for office follow-up.',
-                  updated_at = NOW()
-                WHERE id = $1
-              `,
-              [publicCheckout.id]
-            );
-            break;
-          }
 
           await client.query(
             `
@@ -2902,6 +2882,7 @@ async function handleStripeWebhookEvent(event) {
         });
 
         if (paymentRecord) {
+          updatedReservationId = paymentRecord.reservation_id;
           await applyStripePaymentStateUpdate(client, paymentRecord, {
             paymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : null,
             chargeId: null,
@@ -2925,6 +2906,7 @@ async function handleStripeWebhookEvent(event) {
         break;
       }
       case "payment_intent.succeeded":
+      case "payment_intent.processing":
       case "payment_intent.payment_failed": {
         const paymentIntent = event.data.object;
         const paymentRecord = await findStripePaymentRecordForUpdate(client, {
@@ -2932,6 +2914,7 @@ async function handleStripeWebhookEvent(event) {
         });
 
         if (paymentRecord) {
+          updatedReservationId = paymentRecord.reservation_id;
           if (event.type === "payment_intent.succeeded") {
             await applyStripePaymentSettlement(client, paymentRecord, {
               paymentIntentId: paymentIntent.id,
@@ -2960,7 +2943,7 @@ async function handleStripeWebhookEvent(event) {
               paymentIntentId: paymentIntent.id,
               chargeId:
                 typeof paymentIntent.latest_charge === "string" ? paymentIntent.latest_charge : null,
-              paymentStatus: "failed",
+              paymentStatus: event.type === "payment_intent.processing" ? "processing" : "failed",
               checkoutStatus: null,
               customerEmail: paymentIntent.receipt_email || null,
               paymentMethodType:
@@ -2971,7 +2954,7 @@ async function handleStripeWebhookEvent(event) {
                 Number.isFinite(paymentIntent.amount_received)
                   ? Number(paymentIntent.amount_received)
                   : null,
-              failedAt: new Date().toISOString(),
+              failedAt: event.type === "payment_intent.payment_failed" ? new Date().toISOString() : null,
               expiredAt: null,
               errorMessage: paymentIntent.last_payment_error?.message || null,
               eventId: event.id,
@@ -2990,6 +2973,7 @@ async function handleStripeWebhookEvent(event) {
         });
 
         if (paymentRecord) {
+          updatedReservationId = paymentRecord.reservation_id;
           await applyStripeRefundUpdate(client, paymentRecord, {
             paymentIntentId: typeof charge.payment_intent === "string" ? charge.payment_intent : null,
             chargeId: charge.id,
@@ -3068,15 +3052,17 @@ async function syncOpenStripePayments({
   for (const paymentRecord of paymentsResult.rows) {
     let session;
     let paymentIntent;
+    let state;
 
     try {
       if (paymentRecord.stripe_checkout_session_id) {
-        session = await stripe.checkout.sessions.retrieve(paymentRecord.stripe_checkout_session_id);
+        session = await stripe.checkout.sessions.retrieve(paymentRecord.stripe_checkout_session_id, { expand: ["payment_intent.payment_method"] });
       } else if (paymentRecord.stripe_payment_intent_id) {
-        paymentIntent = await stripe.paymentIntents.retrieve(paymentRecord.stripe_payment_intent_id);
+        paymentIntent = await stripe.paymentIntents.retrieve(paymentRecord.stripe_payment_intent_id, { expand: ["payment_method"] });
       } else {
         continue;
       }
+      state = await resolveStripePayment(stripe, { session, paymentIntent });
     } catch (error) {
       console.error(
         "Unable to refresh Stripe payment state",
@@ -3087,13 +3073,8 @@ async function syncOpenStripePayments({
       continue;
     }
 
-    if (session && session.payment_status !== "paid") {
-      continue;
-    }
-
-    if (paymentIntent && paymentIntent.status !== "succeeded") {
-      continue;
-    }
+    paymentIntent = state.paymentIntent;
+    if (!['paid', 'processing', 'failed', 'expired'].includes(state.status)) continue;
 
     const client = await pool.connect();
 
@@ -3129,72 +3110,21 @@ async function syncOpenStripePayments({
         continue;
       }
 
-      await client.query(
-        `
-          UPDATE reservations
-          SET
-            amount_paid = COALESCE(amount_paid, 0) + $2,
-            payment_method = CASE
-              WHEN $4 IN ('bank', 'card') THEN $4
-              ELSE payment_method
-            END,
-            status = CASE
-              WHEN status = 'pending' AND $3::boolean THEN 'active'
-              ELSE status
-            END
-          WHERE id = $1
-        `,
-        [
-          lockedPayment.reservation_id,
-          Number(lockedPayment.amount_cents) / 100,
-          lockedPayment.activate_reservation_on_payment,
-          paymentIntent?.metadata?.payment_price_type || null
-        ]
-      );
-
-      await insertReservationPaymentEvent(client, {
-        reservationId: lockedPayment.reservation_id,
-        stripePaymentRecordId: lockedPayment.id,
-        amount: Number(lockedPayment.amount_cents) / 100,
-        paymentSource: "stripe",
-        note: `${session
-          ? typeof session.payment_intent === "string"
-            ? `Stripe PaymentIntent ${session.payment_intent}`
-            : "Stripe payment"
-          : paymentIntent?.id
-            ? `Stripe PaymentIntent ${paymentIntent.id}`
-            : "Stripe payment"}${
-          paymentIntent?.metadata?.payment_price_type
-            ? `. Price type: ${paymentIntent.metadata.payment_price_type}`
-            : ""
-        }`,
-        recordedAt: new Date().toISOString()
-      });
-
-      await client.query(
-        `
-          UPDATE stripe_payment_records
-          SET
-            stripe_payment_intent_id = $2,
-            payment_status = $3,
-            paid_at = COALESCE(paid_at, $4)
-          WHERE id = $1
-        `,
-        [
-          lockedPayment.id,
-          session
-            ? typeof session.payment_intent === "string"
-              ? session.payment_intent
-              : null
-            : paymentIntent?.id || null,
-          session ? session.payment_status : "paid",
-          session
-            ? session.status === "complete"
-              ? new Date().toISOString()
-              : null
-            : new Date().toISOString()
-        ]
-      );
+      const details = {
+        paymentIntentId: paymentIntent?.id || null,
+        chargeId: typeof paymentIntent?.latest_charge === 'string' ? paymentIntent.latest_charge : null,
+        paymentStatus: state.status, checkoutStatus: session?.status || null,
+        customerEmail: session?.customer_details?.email || paymentIntent?.receipt_email || null,
+        paymentMethodType: state.methodType, amountReceivedCents: paymentIntent?.amount_received ?? null,
+        paidAt: state.status === 'paid' ? new Date().toISOString() : null,
+        failedAt: state.status === 'failed' ? new Date().toISOString() : null,
+        expiredAt: state.status === 'expired' ? new Date().toISOString() : null,
+        errorMessage: paymentIntent?.last_payment_error?.message || null,
+        paymentPriceType: paymentIntent?.metadata?.payment_price_type || null,
+        eventId: null, eventType: null, eventCreatedAt: null
+      };
+      if (state.status === 'paid') await applyStripePaymentSettlement(client, lockedPayment, details);
+      else await applyStripePaymentStateUpdate(client, lockedPayment, details);
 
       summary.updatedCount += 1;
       await client.query("COMMIT");
@@ -3954,6 +3884,7 @@ async function fetchReservationDetails(queryable, reservationId) {
     pricingCategoryOverride: reservationRow.pricing_category_override || null,
     totals,
     ...applyBalanceWaiver(reservationRow, pricedSiteStays, billing),
+    bankPayments: (await loadBankPaymentStatuses(queryable, [reservationId])).get(String(reservationId)) || [],
     paymentEvents: paymentEventsResult.rows.map((row) => ({
       id: row.id,
       stripePaymentRecordId: row.stripe_payment_record_id,
@@ -4207,6 +4138,7 @@ async function fetchReservationList(queryable) {
   }
 
   const pricingLookup = buildPricingRuleLookup(pricingRules);
+  const bankPayments = await loadBankPaymentStatuses(queryable, reservationIds);
 
   return reservationRows.map((reservationRow) => {
     const paymentEventRows =
@@ -4241,14 +4173,14 @@ async function fetchReservationList(queryable) {
       stayRows = activeStaysByReservationId.get(String(reservationRow.id)) || [];
     }
 
-    return buildReservationDetailsFromParts(
+    return { ...buildReservationDetailsFromParts(
       reservationRow,
       paymentEventRows,
       stayRows,
       pricingLookup,
       checkInsByReservationId.get(String(reservationRow.id)) || [],
       bookedPricing.get(Number(reservationRow.id))
-    );
+    ), bankPayments: bankPayments.get(String(reservationRow.id)) || [] };
   });
 }
 
@@ -4360,6 +4292,7 @@ function sanitizeGuestReservation(reservation) {
     bankDailyPrice: reservation.bankDailyPrice,
     cardDailyPrice: reservation.cardDailyPrice,
     amountPaid: reservation.amountPaid,
+    bankPayments: reservation.bankPayments || [],
     manualChargeTotal: reservation.manualChargeTotal,
     manualChargePricingMode: reservation.manualChargePricingMode,
     balanceWaiver: reservation.balanceWaiver ? {active:reservation.balanceWaiver.active,waivedAt:reservation.balanceWaiver.waivedAt} : null,
@@ -6013,7 +5946,9 @@ app.get("/api/guest/booking-checkouts/:checkoutToken", async (req, res) => {
       open: "The secure payment page is waiting for payment.",
       processing: "Your bank payment is processing. Your site remains held.",
       paid: "Payment was received and your reservation is being created.",
-      completed: reservation
+      completed: reservation?.bankPayments?.some(payment => payment.status === "pending")
+        ? `Reservation #${reservation.id} is confirmed. Payment submitted from a connected bank account is pending bank approval. No need to submit this payment again.`
+        : reservation
         ? `Payment received. Reservation #${reservation.id} is confirmed.`
         : "Payment received. Your reservation is confirmed.",
       failed: checkout.last_error_message || "The payment failed. Please try again.",
@@ -6722,6 +6657,7 @@ app.get("/api/guest/payment-links/:token", async (req, res) => {
       reservationId: reservation.id,
       guestName: `${reservation.first_name || ""} ${reservation.last_name || ""}`.trim(),
       amountPaid: Number(reservation.amountPaid || 0),
+      bankPayments: reservation.bankPayments || [],
       totalStayNights: reservation.totalStayNights,
       paidStayNights: reservation.paidStayNights,
       unpaidStayNights: reservation.unpaidStayNights,

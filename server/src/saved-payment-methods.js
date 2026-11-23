@@ -250,7 +250,7 @@ export function createSavedPaymentMethods({ pool, stripe, getReservation, signTo
         message: intent.status === "succeeded" ? (settlement?.errorCount
           ? "Stripe confirmed payment. The reservation record is still syncing; refresh payment history."
           : "Payment collected and recorded.")
-          : intent.status === "processing" ? "Payment submitted. The balance updates after Stripe confirms it."
+          : intent.status === "processing" ? "Payment submitted from a connected bank account (ACH) — pending bank approval. This can take several business days. Do not submit this payment again while it is pending."
             : "This payment needs a new payment method or guest authentication. Send the guest a payment link; no payment has been recorded." });
     }));
   }

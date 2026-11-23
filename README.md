@@ -100,6 +100,12 @@ Run `sql/2026-11-01_monthly_office_payments.sql`, then deploy the server and cli
 
 **Send text…** prepares a monthly payment request in the message composer. **Text receipt…** prepares a receipt for a recorded payment. Review/edit the recipient and message, then press **Send text message** to send. Recording payments and saving meter readings never send texts or open the composer automatically; saving a reading updates the suggested monthly collection amount. The meter endpoint no longer supports direct sending through the old `sendBillingMessage` flag.
 
+### Pending connected-bank payments
+
+Submitted ACH payments display their amount as **Payment submitted — pending bank approval**, with an explanation that the guest used a connected bank account. The status appears in schedule summaries, booking details, guest payment pages, Monthly, and Check In. Completed bank checkouts create the booking immediately while retaining a separate pending payment record. Cleared totals and paid-night counts update only after success; failures are shown for office follow-up. Duplicate and late processing events cannot credit a payment twice or overwrite a settled payment. Opening reservations also reconciles Stripe status to recover missed webhooks.
+
+Deploy both client and server; no new SQL migration is required. Keep the existing Checkout completion, asynchronous success/failure, and PaymentIntent success/failure webhook events enabled. Enable `payment_intent.processing` for immediate updates from bank payments outside Checkout. Checkout completion and read reconciliation also recover pending status.
+
 ### Bank verification after Checkout
 
 After Stripe Checkout returns, payment links, guest bank payments, and public bookings check the actual PaymentIntent before displaying the existing confirmation flow. Payments requiring microdeposit verification automatically open Stripe's hosted verification page, with a manual continuation link if navigation is blocked. Failed or incomplete payments stay on a help page with a status retry button. Only succeeded or processing payments continue normally. The return endpoint only reads payment status; it does not create another charge or mark a reservation paid. Deploy both the server and client; no database migration is required.

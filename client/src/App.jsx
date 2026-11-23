@@ -1,3 +1,5 @@
+import BankPaymentStatus from "./BankPaymentStatus.jsx";
+import { pendingBankAmount } from "./bank-payment-status.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -761,7 +763,11 @@ function getNightPaymentProgress(reservation) {
   };
 }
 
-function NightPaymentStatus({
+function NightPaymentStatus(props) {
+  return <><BankPaymentStatus reservation={props.reservation} /><NightPaymentProgress {...props} /></>;
+}
+
+function NightPaymentProgress({
   reservation,
   className = "",
   showNightlyRates = false,
@@ -808,6 +814,9 @@ function NightPaymentStatus({
 }
 
 function formatNightPaymentSummary(reservation) {
+  const pending = pendingBankAmount(reservation);
+  if (pending > 0) return ` • ${formatCurrency(pending)} pending · connected bank account`;
+  if (reservation?.bankPayments?.some(payment => payment.status === "failed")) return " • Bank payment failed";
   if (reservation?.balanceWaiver?.active) return " • Balance waived";
   const progress = getNightPaymentProgress(reservation);
 
@@ -5312,7 +5321,7 @@ function GuestPortal({ onBackHome }) {
                   <small>Check-out 11:00 AM</small>
                 </div>
               </div>
-              {getNightPaymentProgress(activeReservation)?.unpaid > 0 ? (
+              {getNightPaymentProgress(activeReservation)?.unpaid > 0 || activeReservation.bankPayments?.length ? (
                 <div className="guest-balance-panel">
                   <NightPaymentStatus reservation={activeReservation} />
                 </div>

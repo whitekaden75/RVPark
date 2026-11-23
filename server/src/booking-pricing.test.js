@@ -1,3 +1,4 @@
+import { loadBankPaymentStatuses } from "./bank-payment-status.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -233,6 +234,7 @@ test("schedule and check-in reservation loaders both return the original quote",
   const db = { query: async (sql) => {
     let rows;
     if (sql.includes("FROM reservations r")) rows = [row];
+    else if (sql.includes("FROM stripe_payment_records")) rows = [{ id: 50, reservation_id: 42, amount_cents: 7500, payment_status: "processing" }];
     else if (sql.includes("FROM reservation_payment_events")) rows = events;
     else if (sql.includes("FROM reservation_check_ins")) rows = checkIns;
     else if (sql.includes("FROM reservation_site_stays rss")) rows = [{ ...stay, reservation_id: "42", id: 10 }];
@@ -241,7 +243,7 @@ test("schedule and check-in reservation loaders both return the original quote",
     return { rowCount: rows.length, rows };
   } };
   const loaders = vm.runInNewContext(`${declarations.join("\n")}\n({ fetchReservationDetails, fetchReservationList })`, {
-    applyBookedPricing, loadBookedPricing, buildPricingRuleLookup, getPricingForSiteAndNights,
+    applyBookedPricing, loadBookedPricing, loadBankPaymentStatuses, buildPricingRuleLookup, getPricingForSiteAndNights,
     sumReservationTotals, getComplimentaryNightDates, buildBillingSummary, applyBalanceWaiver,
     toPriceNumber: (value) => value == null ? null : Number(value),
     serializeReservationCheckIn: (value) => value || null,
@@ -252,6 +254,8 @@ test("schedule and check-in reservation loaders both return the original quote",
   const [schedule] = await loaders.fetchReservationList(db);
   for (const result of [detail, schedule]) {
     assert.equal(result.bankDailyPrice, 75);
+    assert.equal(result.bankPayments[0].amount, 75);
+    assert.equal(result.bankPayments[0].status, "pending");
     assert.equal(result.cardDailyPrice, getCardPrice(75));
     assert.equal(result.bankRemainingBalance, 75);
     assert.equal(result.cardRemainingBalance, 77.99);
@@ -461,6 +465,7 @@ test('schedule attaches mixed bank/card payments when PostgreSQL returns integer
       const db = { query: async sql => {
         let rows;
         if (sql.includes('FROM reservations r')) rows = [row];
+        else if (sql.includes('FROM stripe_payment_records')) rows = [];
         else if (sql.includes('FROM reservation_payment_events')) rows = [...events].reverse();
         else if (sql.includes('FROM reservation_check_ins')) rows = [];
         else if (sql.includes('FROM reservation_site_stays rss')) rows = [{ ...stay, reservation_id: childId, id: 10 }];
@@ -469,7 +474,7 @@ test('schedule attaches mixed bank/card payments when PostgreSQL returns integer
         return { rowCount: rows.length, rows };
       } };
       const loaders = vm.runInNewContext(`${declarations.join('\n')}\n({fetchReservationDetails,fetchReservationList})`, {
-        applyBookedPricing, loadBookedPricing, buildPricingRuleLookup, getPricingForSiteAndNights,
+        applyBookedPricing, loadBookedPricing, loadBankPaymentStatuses, buildPricingRuleLookup, getPricingForSiteAndNights,
         sumReservationTotals, getComplimentaryNightDates, buildBillingSummary, applyBalanceWaiver,
         toPriceNumber: value => value == null ? null : Number(value), serializeReservationCheckIn: value => value || null,
         loadPricingRules: async () => [{site_category:'off_river_small_rig',number_of_days:1,normal_price:65,discount_price:55}],

@@ -8497,3 +8497,28 @@ select option {
 .manual-charges-card .checkbox-row > span { display: grid; gap: 6px; }
 .manual-charge-fields .field-grid { align-items: end; }
 .remember-terminal-card > span { display: grid; gap: 6px; }
+
+.bank-payment-status {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+}
+
+.bank-payment-pending {
+  color: #704300;
+  background: #fff4d6;
+  border: 1px solid #dfb959;
+}
+
+.bank-payment-status strong {
+  display: block;
+  font-size: 1rem;
+}
+
+.bank-payment-status p {
+  margin: 0.5rem 0 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}

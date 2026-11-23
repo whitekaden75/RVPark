@@ -1,3 +1,4 @@
+import BankPaymentStatus from "./BankPaymentStatus.jsx";
 import { useEffect, useRef, useState } from "react";
 import { monthlyPaymentPayload, monthlyPaymentStorageKey, monthLabel, paymentTenderLabel,
   prepareMonthlyPaymentText, saveMonthlyOfficePayment } from "./monthly-payments.js";
@@ -78,6 +79,7 @@ export default function MonthlyPaymentsPanel({ reservation, amount, today, reque
   }
 
   return <section className="monthly-office-payments" aria-label={`Cash, checks and payment history for ${name}`}>
+    <BankPaymentStatus reservation={reservation} />
     <div className="monthly-payment-heading"><h4>Cash &amp; check payments</h4>
       <div className="button-row">
         <button type="button" className="primary-button" disabled={busy} aria-expanded={open}

@@ -1,3 +1,4 @@
+import BankPaymentStatus from "./BankPaymentStatus.jsx";
 import { RememberTerminalCard } from "./SavedPaymentMethods.jsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -636,6 +637,7 @@ export default function CheckInPage({
           <SignaturePad value={form.signatureDataUrl} onChange={(value) => updateField("signatureDataUrl", value)} />
         </section>
 
+        <BankPaymentStatus reservation={activeReservation} />
         {hasBalance ? (
           <section className="checkin-terminal-section">
             <div>
