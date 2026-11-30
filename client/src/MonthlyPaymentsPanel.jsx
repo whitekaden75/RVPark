@@ -9,7 +9,7 @@ function restorePayment(id) {
   catch { return null; }
 }
 
-export default function MonthlyPaymentsPanel({ reservation, amount, today, request, onPayment, onPreviewText }) {
+export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmount = false, today, request, onPayment, onPreviewText }) {
   const [pending, setPending] = useState(() => restorePayment(reservation.id));
   const [open, setOpen] = useState(() => Boolean(restorePayment(reservation.id)));
   const [form, setForm] = useState(() => restorePayment(reservation.id) || {
@@ -17,6 +17,7 @@ export default function MonthlyPaymentsPanel({ reservation, amount, today, reque
   });
   const [busy, setBusy] = useState(false);
   const [textBusy, setTextBusy] = useState(false);
+  const [statementMonth, setStatementMonth] = useState(today.slice(0, 7));
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [lastPayment, setLastPayment] = useState(null);
@@ -71,8 +72,8 @@ export default function MonthlyPaymentsPanel({ reservation, amount, today, reque
     textInFlight.current = true;
     setTextBusy(true); setError("");
     try {
-      const draft = await prepareMonthlyPaymentText({ reservation, amount, payment,
-        paymentMonth: form.paymentMonth, request, baseUrl: window.location.origin });
+      const draft = await prepareMonthlyPaymentText({ reservation, amount, useCustomAmount, payment,
+        paymentMonth: statementMonth, request, baseUrl: window.location.origin });
       onPreviewText(draft);
     } catch (error) { setError(error.message); }
     finally { textInFlight.current = false; setTextBusy(false); }
@@ -91,6 +92,8 @@ export default function MonthlyPaymentsPanel({ reservation, amount, today, reque
         </button>
       </div>
       <p className="muted small-text">Review the message before pressing Send. Payment and meter entries are saved separately.</p>
+      <label>Electricity month for text<input type="month" value={statementMonth} onChange={event => setStatementMonth(event.target.value)} /></label>
+      <p className="muted small-text">The text includes rent for the following month and electricity for the selected month.</p>
     </div>
     {error ? <p className="message error" role="alert">{error}</p> : null}
     {notice ? <div className="message success" role="status">{notice}</div> : null}
@@ -112,7 +115,8 @@ export default function MonthlyPaymentsPanel({ reservation, amount, today, reque
       <button type="button" className="ghost-button" disabled={historyLoading} onClick={() => setRefresh(value => value + 1)}>Refresh payments</button>
       {historyError ? <p className="message error" role="alert">{historyError}</p> : null}
       {historyLoading ? <p className="muted">Loading payments…</p> : history.length ? <ol className="monthly-payment-history-list">{history.map(payment => <li key={payment.id}>
-        <div><strong>{money(payment.amount)}</strong><span className="status-badge active">{paymentTenderLabel(payment)}</span></div>
+        <div><strong>{money(payment.totalAmount ?? payment.amount)}</strong><span className="status-badge active">{paymentTenderLabel(payment)}</span></div>
+        {Number(payment.processingFee) > 0 ? <p className="muted small-text">Rent/utilities: {money(payment.amount)} · Bank processing fee: {money(payment.processingFee)}</p> : null}
         <p>Received {payment.paymentDate}{payment.paymentMonth ? ` · For ${monthLabel(payment.paymentMonth)}` : ""}</p>
         {payment.note ? <p className="muted small-text">{payment.note.replace(/\.?\s*Price type: (bank|card)/i, "").replace(/\.?\s*Tender: (cash|check|card)/i, "")}</p> : null}
         <button type="button" className="ghost-button" disabled={textBusy || !reservation.phone_number} onClick={() => previewText(payment)}>Text receipt…</button>

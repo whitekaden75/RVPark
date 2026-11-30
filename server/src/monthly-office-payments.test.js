@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
 import { monthlyOfficePayment, registerMonthlyOfficePaymentRoutes } from "./monthly-office-payments.js";
+import { registerMonthlyBillingRoutes } from './monthly-billing.js';
 
 const requestId = "8d517000-1111-4444-8888-000000000001";
 const body = { requestId, amount: "900.00", tenderType: "cash", paymentDate: "2026-11-01", paymentMonth: "2026-11", note: "Rent" };
@@ -115,25 +114,25 @@ test("daily, canceled, merged and missing bookings cannot be credited; write fai
 });
 
 test("saving a meter reading never sends a monthly text, including the legacy sendBillingMessage flag", async () => {
-  const source = readFileSync(new URL("./index.js", import.meta.url), "utf8");
-  const start = source.indexOf('app.post("/api/reservations/:id/monthly-meter-readings",');
-  const end = source.indexOf('\napp.put("/api/reservations/:id/monthly-settings",', start);
-  let handler, sent = 0;
-  vm.runInContext(source.slice(start, end), vm.createContext({
-    app: { post: (_, fn) => handler = fn },
-    pool: { query: async sql => sql.includes("SELECT reading") ? { rows: [{ reading: 100 }] }
-      : sql.includes("INSERT INTO") ? { rows: [{ id: 1, reading: 300 }] }
-      : sql.includes("monthly_recurring_charges") ? { rows: [{ description: "Storage", amount: 20 }] } : { rows: [] } },
-    fetchReservationDetails: async () => ({ id: 42, monthlyRentPrice: 900, first_name: "Guest" }),
-    createGuestPaymentLinkToken: () => "token", normalizeSmsPhoneNumber: () => "",
-    roundCurrency: value => Math.round(value * 100) / 100,
-    addSmsComplianceFooter: text => text, process: { env: { CLIENT_ORIGIN: "https://park.example" } },
-    makeTwilioRequest: async () => { sent++; throw Error("must never send"); }
-  }));
+  let handler;
+  const queries = [];
+  const client = { release() {}, query: async (sql, params) => {
+    queries.push(sql);
+    if (sql.startsWith('SELECT id,electric_meter')) return { rowCount: 1, rows: [{ id: 42, electric_meter_reading: 100 }] };
+    if (sql.startsWith('SELECT id,reading')) return { rows: [{ id: 1, reading: 100, reading_date: '2026-10-01' }] };
+    if (sql.startsWith('INSERT INTO monthly_meter')) return { rows: [{ id: 2, reading: params[1],
+      reading_date: params[2], previous_reading: params[4], usage_kwh: params[5], electric_charge: params[6] }] };
+    return { rows: [] };
+  } };
+  registerMonthlyBillingRoutes({ get() {}, put() {}, post: (_, fn) => { handler = fn; } }, {
+    pool: { connect: async () => client }, getReservation: async () => booking,
+    now: () => new Date('2026-11-01T20:00:00Z')
+  });
   for (const flags of [{ sendBillingMessage: true }, { prepareBillingMessage: true, sendBillingMessage: true }]) {
     const res = { code: 200, status(code) { this.code = code; return this; }, json(value) { this.body = value; } };
     await handler({ params: { id: 42 }, body: { reading: 300, ...flags } }, res);
-    assert.equal(res.code, 201); assert.equal(sent, 0);
-    if (flags.prepareBillingMessage) assert.equal(res.body.billingMessage.total, 920);
+    assert.equal(res.code, 201); assert.equal(res.body.usage, 200);
+    assert.equal(res.body.billingMessage, undefined);
   }
+  assert.ok(queries.every(sql => !sql.includes('messages')));
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { resolveStripePayment, loadBankPaymentStatuses } from './bank-payment-status.js';
+import { paymentCreditAmounts } from './bank-processing-fees.js';
 
 const source = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
 const declaration = name => {
@@ -40,7 +41,7 @@ function fixture(publicBooking = false) {
   const api = vm.runInNewContext(['applyStripePaymentSettlement', 'applyStripePaymentStateUpdate',
     'handleStripeWebhookEvent', 'finalizePublicBookingCheckout', 'syncOpenStripePayments'].map(declaration).join('\n') +
     '\n({ handleStripeWebhookEvent, finalizePublicBookingCheckout, syncOpenStripePayments })', {
-    pool, stripe, resolveStripePayment, console, getStripeEventTimestamp: () => new Date().toISOString(),
+    pool, stripe, resolveStripePayment, paymentCreditAmounts, console, getStripeEventTimestamp: () => new Date().toISOString(),
     redirectMergedPaymentRecord: async () => {},
     findStripePaymentRecordForUpdate: async () => ({ ...record }),
     insertReservationPaymentEvent: async (_db, event) => state.events.push(event),
@@ -99,6 +100,19 @@ test('failure clears pending without credit and cannot be hidden by a late proce
   assert.equal(f.record.payment_status, 'failed');
   assert.equal(f.state.paid, 0);
   assert.equal(f.state.events.length, 0);
+});
+
+test('a cleared bank fee is retained in Stripe records but never counted as rent credit, including webhook retries', async () => {
+  const f = fixture();
+  f.record.bank_processing_fee_cents = 100;
+  await f.send('checkout.session.completed', session);
+  assert.equal(f.state.paid, 0);
+  await f.send('payment_intent.succeeded', intent('succeeded'));
+  await f.send('checkout.session.async_payment_succeeded', { ...session, payment_status: 'paid' });
+  assert.equal(f.state.paid, 124); assert.equal(f.state.events.length, 1);
+  assert.equal(f.state.events[0].amount, 124);
+  assert.match(f.state.events[0].note, /Bank processing fee: \$1\.00\. Total paid: \$125\.00/);
+  assert.equal(f.record.bank_processing_fee_cents, 100);
 });
 
 test('read synchronization recovers missed processing, failure and success without double credit', async () => {

@@ -7,6 +7,13 @@ export function monthLabel(month) {
     : "";
 }
 
+export function nextBillingMonth(month) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) throw new Error('Choose the electricity month before preparing a text.');
+  const date = new Date(`${month}-01T12:00:00Z`);
+  date.setUTCMonth(date.getUTCMonth() + 1);
+  return date.toISOString().slice(0, 7);
+}
+
 export function paymentTenderLabel(payment) {
   const type = payment.tenderType || String(payment.note || "").match(/\bTender:\s*(cash|check|card)\b/i)?.[1]?.toLowerCase();
   if (type === "cash") return "Cash";
@@ -42,22 +49,48 @@ export async function saveMonthlyOfficePayment({ reservationId, payload, request
   return result;
 }
 
-export async function prepareMonthlyPaymentText({ reservation, amount, paymentMonth, payment, request, baseUrl }) {
+export async function prepareMonthlyPaymentText({ reservation, amount, useCustomAmount = false, paymentMonth, payment, request, baseUrl }) {
   if (!String(reservation.phone_number || "").trim()) throw new Error("Add a mobile number to this booking before texting.");
   let body;
   if (payment) {
-    body = ["Riverpark RV Resort", `Hi ${reservation.first_name || "there"}, we received ${money(payment.amount)} by ${paymentTenderLabel(payment).toLowerCase()}${
+    const lines = ["Riverpark RV Resort", `Hi ${reservation.first_name || "there"}, we received ${money(payment.totalAmount ?? payment.amount)} by ${paymentTenderLabel(payment).toLowerCase()}${
       payment.paymentMonth ? ` for ${monthLabel(payment.paymentMonth)}` : ""
-    }.`, `Payment date: ${payment.paymentDate}. Thank you!`].join("\n");
+    }.`];
+    if (Number(payment.processingFee) > 0) lines.push(`Rent/utilities payment: ${money(payment.amount)}`, `Bank processing fee: ${money(payment.processingFee)}`);
+    lines.push(`Payment date: ${payment.paymentDate}. Thank you!`);
+    body = lines.join('\n');
   } else {
-    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) throw new Error("Enter the monthly payment amount before preparing a text.");
+    const rentMonth = nextBillingMonth(paymentMonth);
+    const statement = await request(`/reservations/${reservation.id}/monthly-statement?month=${encodeURIComponent(paymentMonth)}&rentMonth=${encodeURIComponent(rentMonth)}`);
+    if (statement?.rent == null || !Number.isFinite(Number(statement.total))) throw new Error("Set the guest's seasonal rent before preparing a statement.");
+    const requestedAmount = Number(useCustomAmount ? amount : statement.total);
+    if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) throw new Error("Enter the monthly payment amount before preparing a text.");
     const link = await request(`/reservations/${reservation.id}/payment-links`, {
-      method: "POST", body: JSON.stringify({ customAmount: Number(amount).toFixed(2),
-        description: `Monthly charges for ${monthLabel(paymentMonth)}`, baseUrl })
+      method: "POST", body: JSON.stringify({ customAmount: requestedAmount.toFixed(2),
+        description: `Rent for ${monthLabel(rentMonth)} and electricity for ${monthLabel(paymentMonth)}`, baseUrl })
     });
     if (!link?.paymentUrl) throw new Error("The payment link could not be prepared. Please try again.");
-    body = ["Riverpark RV Resort", `Hi ${reservation.first_name || "there"}, your monthly payment request for ${monthLabel(paymentMonth)} is ready.`,
-      `Bank/cash amount: ${money(amount)}. Card price is shown at checkout.`, `View and pay: ${link.paymentUrl}`].join("\n");
+    const lines = ["Riverpark RV Resort", `Hi ${reservation.first_name || "there"}, your rent for ${monthLabel(rentMonth)} is ready:`,
+      `Rent for ${monthLabel(rentMonth)} (${statement.season} rate): ${money(statement.rent)}`];
+    for (const charge of statement.recurringCharges || []) lines.push(`${charge.description}: ${money(charge.amount)}`);
+    for (const reading of statement.meterReadings || []) {
+      if (reading.previous_reading != null && reading.usage_kwh != null
+        && Math.abs(Number(reading.reading) - Number(reading.previous_reading) - Number(reading.usage_kwh)) < 0.001) {
+        lines.push(`Meter ${reading.reading_date}: ${reading.previous_reading} to ${reading.reading} = ${reading.usage_kwh} kWh`);
+      } else if (reading.usage_kwh != null) {
+        lines.push(`Meter ${reading.reading_date}: ${reading.reading}; saved usage ${reading.usage_kwh} kWh`);
+      } else lines.push(`Meter ${reading.reading_date}: ${reading.reading} (baseline; usage not yet available)`);
+    }
+    lines.push(statement.usage == null ? `Electricity for ${monthLabel(paymentMonth)}: no usage charge recorded.`
+      : `Electricity for ${monthLabel(paymentMonth)} (${statement.usage} kWh at $0.17, less $75 allowance): ${money(statement.electricCharge)}`);
+    if (useCustomAmount && requestedAmount !== Number(statement.total)) lines.push(`Statement total: ${money(statement.total)}`, `Requested payment: ${money(requestedAmount)}`);
+    const fee = Number(link.bankProcessingFee || 0);
+    lines.push(`Cash/check total: ${money(link.cashAmount ?? requestedAmount)}.`,
+      `Cash and check are accepted in our office with no processing fee.`);
+    if (fee > 0) lines.push(`Online bank processing fee: ${money(fee)}.`, `Total if paying online by bank: ${money(link.bankAmount)}.`);
+    else lines.push(`Online bank total: ${money(link.bankAmount ?? requestedAmount)}.`);
+    lines.push(`Pay securely by bank account: ${link.paymentUrl}`);
+    body = lines.join("\n");
   }
   // This returns a draft only. The existing message composer owns the explicit Send action.
   return { to: reservation.phone_number, body };

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { applyBookedPricing, createBookingPricingQuote, loadBookedPricing } from "./booking-pricing.js";
 import { applyBalanceWaiver } from "./pricing-waivers.js";
+import { loadMonthlyBilling, withMonthlyBilling } from './monthly-billing.js';
 import {
   buildBillingSummary, buildPricingRuleLookup, calculateChargeableNights,
   getCardPrice, getPricingForSiteAndNights, sumReservationTotals, getComplimentaryNightDates
@@ -244,7 +245,7 @@ test("schedule and check-in reservation loaders both return the original quote",
   } };
   const loaders = vm.runInNewContext(`${declarations.join("\n")}\n({ fetchReservationDetails, fetchReservationList })`, {
     applyBookedPricing, loadBookedPricing, loadBankPaymentStatuses, buildPricingRuleLookup, getPricingForSiteAndNights,
-    sumReservationTotals, getComplimentaryNightDates, buildBillingSummary, applyBalanceWaiver,
+    sumReservationTotals, getComplimentaryNightDates, buildBillingSummary, applyBalanceWaiver, loadMonthlyBilling, withMonthlyBilling,
     toPriceNumber: (value) => value == null ? null : Number(value),
     serializeReservationCheckIn: (value) => value || null,
     loadPricingRules: async () => liveRules,
@@ -475,7 +476,7 @@ test('schedule attaches mixed bank/card payments when PostgreSQL returns integer
       } };
       const loaders = vm.runInNewContext(`${declarations.join('\n')}\n({fetchReservationDetails,fetchReservationList})`, {
         applyBookedPricing, loadBookedPricing, loadBankPaymentStatuses, buildPricingRuleLookup, getPricingForSiteAndNights,
-        sumReservationTotals, getComplimentaryNightDates, buildBillingSummary, applyBalanceWaiver,
+        sumReservationTotals, getComplimentaryNightDates, buildBillingSummary, applyBalanceWaiver, loadMonthlyBilling, withMonthlyBilling,
         toPriceNumber: value => value == null ? null : Number(value), serializeReservationCheckIn: value => value || null,
         loadPricingRules: async () => [{site_category:'off_river_small_rig',number_of_days:1,normal_price:65,discount_price:55}],
         openEndedStayDate:'9999-12-31',

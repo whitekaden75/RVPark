@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { monthlyPaymentPayload, monthlyPaymentStorageKey, paymentTenderLabel, prepareMonthlyPaymentText, saveMonthlyOfficePayment } from "./monthly-payments.js";
+import { monthlyPaymentPayload, monthlyPaymentStorageKey, nextBillingMonth, paymentTenderLabel, prepareMonthlyPaymentText, saveMonthlyOfficePayment } from "./monthly-payments.js";
 
 const reservation = { id: 42, first_name: "Guest", phone_number: "5415550101" };
 const payment = { id: 1, amount: 900, tenderType: "cash", paymentMonth: "2026-11", paymentDate: "2026-11-01" };
@@ -33,11 +33,57 @@ test("failed saves retain the identical request for retry and only one successfu
 
 test("monthly statement buttons prepare a draft and link without ever calling the SMS endpoint", async () => {
   const calls = [];
+  const statement = { rent: 700, season: 'winter', total: 770, usage: 700, electricCharge: 44,
+    recurringCharges: [{ description: 'Storage', amount: 26 }],
+    meterReadings: [{ previous_reading: 1000, reading: 1700, reading_date: '2026-11-01', usage_kwh: 700 }] };
   const draft = await prepareMonthlyPaymentText({ reservation, amount: "900", paymentMonth: "2026-11", baseUrl: "https://park.example",
-    request: async (path, options) => { calls.push([path, JSON.parse(options.body)]); return { paymentUrl: "https://park.example/?pay=token" }; } });
-  assert.equal(calls.length, 1); assert.equal(calls[0][0], "/reservations/42/payment-links");
-  assert.equal(calls[0][1].customAmount, "900.00");
-  assert.equal(draft.to, "5415550101"); assert.match(draft.body, /November 2026/); assert.match(draft.body, /\$900\.00/);
+    request: async (path, options) => { calls.push([path, options && JSON.parse(options.body)]);
+      return options ? { paymentUrl: "https://park.example/?pay=token", cashAmount: '770.00', bankAmount: '775.00', bankProcessingFee: '5.00' } : structuredClone(statement); } });
+  assert.equal(calls.length, 2); assert.equal(calls[0][0], '/reservations/42/monthly-statement?month=2026-11&rentMonth=2026-12');
+  assert.equal(calls[1][0], "/reservations/42/payment-links");
+  assert.equal(calls[1][1].customAmount, "770.00");
+  assert.equal(draft.to, "5415550101"); assert.match(draft.body, /November 2026/); assert.match(draft.body, /\$770\.00/);
+  assert.match(draft.body, /Hi Guest, your rent for December 2026 is ready/);
+  assert.match(draft.body, /Rent for December 2026 \(winter rate\): \$700\.00/);
+  assert.match(draft.body, /1000 to 1700 = 700 kWh/);
+  assert.match(draft.body, /Electricity for November 2026 .*\$44\.00/);
+  assert.equal(calls[1][1].description, 'Rent for December 2026 and electricity for November 2026');
+  assert.match(draft.body, /Storage: \$26\.00/);
+  assert.match(draft.body, /Cash and check are accepted in our office with no processing fee/);
+  assert.match(draft.body, /Online bank processing fee: \$5\.00/);
+  assert.match(draft.body, /Total if paying online by bank: \$775\.00/);
+  assert.match(draft.body, /Pay securely by bank account: https:\/\/park.example/);
+  assert.doesNotMatch(draft.body, /card|credit|debit/i);
+  const reloaded = await prepareMonthlyPaymentText({ reservation, paymentMonth: '2026-11',
+    request: async (_path, options) => options ? { paymentUrl: 'https://park.example/pay' } : JSON.parse(JSON.stringify(statement)) });
+  assert.match(reloaded.body, /1000 to 1700 = 700 kWh/);
+});
+
+test('advance rent rolls over December and uses the server quote for the coming season', async () => {
+  assert.equal(nextBillingMonth('2026-12'), '2027-01');
+  for (const bad of ['', '2026-13', '2026-00']) assert.throws(() => nextBillingMonth(bad), /electricity month/);
+  const calls = [];
+  const draft = await prepareMonthlyPaymentText({ reservation, amount: '744', paymentMonth: '2027-04',
+    request: async (path, options) => {
+      calls.push(path);
+      if (!options) return { rent: 1100, season: 'summer', total: 1144, usage: 700, electricCharge: 44 };
+      assert.equal(JSON.parse(options.body).customAmount, '1144.00');
+      return { paymentUrl: 'https://park.example/pay' };
+    } });
+  assert.equal(calls[0], '/reservations/42/monthly-statement?month=2027-04&rentMonth=2027-05');
+  assert.match(draft.body, /Rent for May 2027 \(summer rate\): \$1,100\.00/);
+  assert.match(draft.body, /Electricity for April 2027 .*\$44\.00/);
+});
+
+test('staff can explicitly request a partial amount without losing the saved statement breakdown', async () => {
+  const draft = await prepareMonthlyPaymentText({ reservation, amount: '100', useCustomAmount: true, paymentMonth: '2026-11',
+    request: async (_path, options) => {
+      if (!options) return { rent: 700, season: 'winter', total: 744, usage: 700, electricCharge: 44 };
+      assert.equal(JSON.parse(options.body).customAmount, '100.00');
+      return { paymentUrl: 'https://park.example/pay' };
+    } });
+  assert.match(draft.body, /Statement total: \$744\.00/);
+  assert.match(draft.body, /Requested payment: \$100\.00/);
 });
 
 test("cash and check receipt buttons only return reviewable drafts", async () => {
@@ -49,23 +95,38 @@ test("cash and check receipt buttons only return reviewable drafts", async () =>
   }
 });
 
+test('bank receipts show the amount actually paid and itemize the fee without inflating rent', async () => {
+  const draft = await prepareMonthlyPaymentText({ reservation, payment: { ...payment, amount: 725.94,
+    totalAmount: 730.94, processingFee: 5, tenderType: null, paymentSource: 'stripe' },
+    request: () => assert.fail('receipt preparation must not charge or send') });
+  assert.match(draft.body, /we received \$730\.94/);
+  assert.match(draft.body, /Rent\/utilities payment: \$725\.94/);
+  assert.match(draft.body, /Bank processing fee: \$5\.00/);
+});
+
 test("saving meter readings keeps staff on the monthly card and preview opens the editable composer only on demand", async () => {
   const source = readFileSync(new URL("./App.jsx", import.meta.url), "utf8");
   const state = { form: null, compose: false, page: "monthly", amounts: {} };
   const context = vm.createContext({
-    monthlyEditValues: { 42: { meter: "300" } }, monthlyMeterHistory: { 42: [{ reading: 100 }] },
-    window: { confirm: () => true }, formatCurrency: value => `$${value}`, formatPhoneNumber: value => value,
-    apiRequest: async () => ({ id: 1, reading: 300, billingMessage: { total: 920 } }),
+    monthlyEditValues: { 42: { meter: "900" } }, monthlyMeterHistory: { 42: [{ reading: 100 }] }, today: '2026-11-30',
+    window: { confirm: text => { state.confirmation = text; return true; } }, formatCurrency: value => `$${value}`, formatPhoneNumber: value => value,
+    apiRequest: async (_path, options) => options ? { id: 2, reading: 900, usage: 750, usage_kwh: 750 }
+      : [{ id: 1, reading: 150, reading_date: '2026-11-01', usage_kwh: 50 }],
     setMonthlyMeterHistory() {}, setMonthlyChargeAmounts: fn => { state.amounts = fn(state.amounts); }, setAdminSaveNotice() {},
     ensureReservationsLoaded: async () => {}, setTextMessageError() {}, setTextMessageSuccess() {}, setMessageMode() {},
     setTextMessageForm: value => { state.form = value; }, setIsNewMessageOpen: value => { state.compose = value; },
-    setActivePage: value => { state.page = value; }
+    setActivePage: value => { state.page = value; },
+    setAddingMonthlyMeter() {}, setMonthlyEditValues() {}
   });
   const start = source.indexOf("  function openMonthlyTextPreview(");
   const end = source.indexOf("\n  async function toggleMonthlyMeterHistory", start);
   vm.runInContext(`${source.slice(start, end)}\nthis.saveReading = addMonthlyMeterReading; this.preview = openMonthlyTextPreview;`, context);
   await context.saveReading(reservation);
-  assert.equal(state.compose, false); assert.equal(state.page, "monthly"); assert.equal(state.amounts[42], "920.00");
+  assert.equal(state.compose, false); assert.equal(state.page, "monthly"); assert.equal(state.amounts[42], undefined);
+  assert.match(state.confirmation, /Previous reading: 150/);
+  assert.match(state.confirmation, /Usage since previous reading: 750 kWh/);
+  assert.match(state.confirmation, /Total usage for 2026-11: 800 kWh/);
+  assert.match(state.confirmation, /Electric charge for month: \$61/);
   context.preview({ to: "5415550101", body: "Review me before sending" });
   assert.equal(state.compose, true); assert.equal(state.page, "messages"); assert.equal(state.form.body, "Review me before sending");
 });

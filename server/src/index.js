@@ -1,5 +1,6 @@
 import cors from "cors";
 import { resolveStripePayment, loadBankPaymentStatuses } from "./bank-payment-status.js";
+import { bankFeePolicy, bankPaymentAmounts, paymentLinkAmounts, paymentCreditAmounts, officePaymentNotice } from './bank-processing-fees.js';
 import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import dotenv from "dotenv";
 import express from "express";
@@ -16,12 +17,13 @@ import { registerAfterHoursCashRoutes } from "./after-hours-cash.js";
 import { registerCombinedBookingRoutes } from "./combined-bookings.js";
 import { registerCheckoutReturnRoutes } from "./checkout-return.js";
 import { registerMonthlyOfficePaymentRoutes } from "./monthly-office-payments.js";
+import { loadMonthlyBilling, withMonthlyBilling, registerMonthlyBillingRoutes } from "./monthly-billing.js";
 import { registerManualChargeRoutes } from "./manual-charges.js";
 import { createSavedPaymentMethods, storageConsentVersion, storageConsentText } from "./saved-payment-methods.js";
 import { createTerminalCardStorage } from "./terminal-card-storage.js";
 import { registerBookkeepingRoutes } from "./bookkeeping.js";
 import { registerFinanceRoutes } from "./bookkeeping-finance.js";
-import { registerLodgingRoutes } from "./bookkeeping-lodging.js";
+import { registerLodgingRoutes, isMonthlyAccount } from "./bookkeeping-lodging.js";
 import { registerHistoricalDailyPaymentRoutes } from "./historical-daily-payments.js";
 import { applyBookedPricing, createBookingPricingQuote, loadBookedPricing } from "./booking-pricing.js";
 import {
@@ -373,9 +375,9 @@ function createAdminSessionToken(adminUser) {
   return `${encodedPayload}.${signature}`;
 }
 
-function createGuestPaymentLinkToken(reservationId, amount = null, description = "", cardAmount = null) {
+function createGuestPaymentLinkToken(reservationId, amount = null, description = "", cardAmount = null, feePolicy = null, bankOnly = false) {
   const bankAmount = Number.isFinite(Number(amount)) && Number(amount) > 0 ? roundCurrency(amount) : null;
-  const resolvedCardAmount = Number.isFinite(Number(cardAmount)) && Number(cardAmount) > 0
+  const resolvedCardAmount = bankOnly ? null : Number.isFinite(Number(cardAmount)) && Number(cardAmount) > 0
     ? roundCurrency(cardAmount)
     : bankAmount !== null ? getCardPrice(bankAmount) : null;
   const payload = {
@@ -385,6 +387,8 @@ function createGuestPaymentLinkToken(reservationId, amount = null, description =
     expiresAt: Date.now() + 1000 * 60 * 60 * 24 * 90,
     ...(bankAmount !== null ? { customAmount: bankAmount } : {}),
     ...(resolvedCardAmount !== null ? { customCardAmount: resolvedCardAmount } : {}),
+    ...(feePolicy && bankAmount !== null ? { bankFeePolicy: feePolicy } : {}),
+    ...(bankOnly ? { bankOnly: true } : {}),
     ...(String(description || "").trim() ? { description: String(description).trim().slice(0, 200) } : {})
   };
   const encodedPayload = encodeTokenPayload(payload);
@@ -2169,6 +2173,7 @@ async function findStripePaymentRecordForUpdate(client, { checkoutSessionId = nu
           id,
           reservation_id,
           amount_cents,
+          COALESCE((to_jsonb(stripe_payment_records)->>'bank_processing_fee_cents')::integer,0) AS bank_processing_fee_cents,
           activate_reservation_on_payment,
           payment_status
         FROM stripe_payment_records
@@ -2190,6 +2195,7 @@ async function findStripePaymentRecordForUpdate(client, { checkoutSessionId = nu
           id,
           reservation_id,
           amount_cents,
+          COALESCE((to_jsonb(stripe_payment_records)->>'bank_processing_fee_cents')::integer,0) AS bank_processing_fee_cents,
           activate_reservation_on_payment,
           payment_status
         FROM stripe_payment_records
@@ -2220,7 +2226,8 @@ async function redirectMergedPaymentRecord(client,paymentRecord) {
 async function applyStripePaymentSettlement(client, paymentRecord, details) {
   await redirectMergedPaymentRecord(client,paymentRecord);
   const wasAlreadyPaid = paymentRecord.payment_status === "paid";
-  const collectedAmount = Number(paymentRecord.amount_cents) / 100;
+  const { principalCents, feeCents, grossCents } = paymentCreditAmounts(paymentRecord);
+  const collectedAmount = principalCents / 100;
   const paymentPriceType =
     details.paymentPriceType === "bank" || details.paymentPriceType === "card"
       ? details.paymentPriceType
@@ -2263,7 +2270,8 @@ async function applyStripePaymentSettlement(client, paymentRecord, details) {
         details.paymentIntentId
           ? `Stripe PaymentIntent ${details.paymentIntentId}`
           : "Stripe payment"
-      }${paymentPriceType ? `. Price type: ${paymentPriceType}` : ""}`,
+      }${paymentPriceType ? `. Price type: ${paymentPriceType}` : ""}${feeCents > 0
+        ? `. Bank processing fee: $${(feeCents / 100).toFixed(2)}. Total paid: $${(grossCents / 100).toFixed(2)}` : ''}`,
       recordedAt: details.paidAt || new Date().toISOString()
     });
   }
@@ -3026,6 +3034,7 @@ async function syncOpenStripePayments({
         stripe_checkout_session_id,
         stripe_payment_intent_id,
         amount_cents,
+        COALESCE((to_jsonb(stripe_payment_records)->>'bank_processing_fee_cents')::integer,0) AS bank_processing_fee_cents,
         activate_reservation_on_payment,
         payment_status
       FROM stripe_payment_records
@@ -3087,6 +3096,7 @@ async function syncOpenStripePayments({
             id,
             reservation_id,
             amount_cents,
+            COALESCE((to_jsonb(stripe_payment_records)->>'bank_processing_fee_cents')::integer,0) AS bank_processing_fee_cents,
             activate_reservation_on_payment,
             payment_status
           FROM stripe_payment_records
@@ -3742,7 +3752,7 @@ async function fetchReservationDetails(queryable, reservationId) {
     return null;
   }
 
-  const reservationRow = reservationResult.rows[0];
+  let reservationRow = reservationResult.rows[0];
   if (reservationRow.merged_into_reservation_id) {
     return fetchReservationDetails(queryable,reservationRow.merged_into_reservation_id);
   }
@@ -3872,6 +3882,8 @@ async function fetchReservationDetails(queryable, reservationId) {
     livePricedSiteStays,
     bookedPricing.get(Number(reservationId))
   );
+  reservationRow = withMonthlyBilling(reservationRow,
+    (await loadMonthlyBilling(queryable, [reservationRow], stayRows)).get(String(reservationRow.id)));
   const totals = sumReservationTotals(pricedSiteStays, getComplimentaryNightDates(reservationRow, pricedSiteStays));
   const billing = buildBillingSummary(
     reservationRow,
@@ -4139,8 +4151,10 @@ async function fetchReservationList(queryable) {
 
   const pricingLookup = buildPricingRuleLookup(pricingRules);
   const bankPayments = await loadBankPaymentStatuses(queryable, reservationIds);
+  const monthlyBilling = await loadMonthlyBilling(queryable, reservationRows, activeStaysResult.rows);
 
-  return reservationRows.map((reservationRow) => {
+  return reservationRows.map((rawReservationRow) => {
+    const reservationRow = withMonthlyBilling(rawReservationRow, monthlyBilling.get(String(rawReservationRow.id)));
     const paymentEventRows =
       paymentEventsByReservationId.get(String(reservationRow.id)) || [];
     let stayRows = [];
@@ -6650,8 +6664,8 @@ app.get("/api/guest/payment-links/:token", async (req, res) => {
     }
 
     const { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount } = getRemainingBalancePaymentAmounts(reservation);
-    const bankAmount = link.customAmount || remainingBankAmount;
-    const cardAmount = link.customCardAmount || (link.customAmount ? getCardPrice(link.customAmount) : remainingCardAmount);
+    const bankOnly = link.bankOnly === true || isMonthlyAccount(reservation, reservation.siteStays);
+    const { cashAmount, bankProcessingFee, bankAmount, cardAmount } = paymentLinkAmounts({ ...link, bankOnly }, { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount });
 
     return res.json({
       reservationId: reservation.id,
@@ -6667,6 +6681,10 @@ app.get("/api/guest/payment-links/:token", async (req, res) => {
       additionalFreeNights: reservation.additionalFreeNights,
       bankAmount,
       cardAmount,
+      bankOnly,
+      cashAmount,
+      bankProcessingFee,
+      officePaymentNotice,
       description: link.description || "",
       paymentComplete: !link.customAmount && !hasPaymentDueForReservation(reservation),
       siteStays: reservation.siteStays.map((stay) => ({
@@ -6720,10 +6738,22 @@ app.post("/api/guest/payment-links/:token/checkouts", async (req, res) => {
     }
 
     const { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount } = getRemainingBalancePaymentAmounts(reservation);
-    const bankAmount = link.customAmount || remainingBankAmount;
-    const cardAmount = link.customCardAmount || (link.customAmount ? getCardPrice(link.customAmount) : remainingCardAmount);
+    const bankOnly = link.bankOnly === true || isMonthlyAccount(reservation, reservation.siteStays);
+    if (bankOnly && paymentMethod !== 'us_bank_account') {
+      return res.status(400).json({ message: 'Monthly rent links accept online bank payments only. Cash and check are accepted in our office with no processing fee.' });
+    }
+    const { cashAmount, bankProcessingFee, bankAmount, cardAmount } = paymentLinkAmounts({ ...link, bankOnly }, { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount });
     const paymentAmount = paymentMethod === "card" ? cardAmount : bankAmount;
     const amountCents = toAmountCents(paymentAmount);
+    const feeCents = paymentMethod === 'us_bank_account' ? Math.round(bankProcessingFee * 100) : 0;
+
+    if (feeCents > 0) {
+      if (req.body.bankProcessingFeeAccepted !== true || req.body.bankProcessingFeeCents !== feeCents) {
+        return res.status(400).json({ message: 'Review and accept the displayed bank processing fee before paying. Cash and check are accepted in our office with no processing fee.' });
+      }
+      // Check the migration before creating an external Checkout Session.
+      await pool.query('SELECT bank_processing_fee_cents,bank_processing_fee_policy,bank_processing_fee_accepted_at FROM stripe_payment_records LIMIT 0');
+    }
 
     if ((!link.customAmount && !hasPaymentDueForReservation(reservation)) || !amountCents) {
       return res.status(400).json({
@@ -6740,6 +6770,8 @@ app.post("/api/guest/payment-links/:token/checkouts", async (req, res) => {
     )}&pay_status=cancel&payment_choice=${paymentChoice}`;
     const savePaymentMethod = req.body.paymentMethodStorageAccepted === true;
     const stripeCustomerId = savePaymentMethod ? await savedPaymentMethods.customerFor(reservation) : null;
+    const feeMetadata = feeCents > 0 ? { bank_processing_fee_cents: String(feeCents),
+      principal_amount_cents: String(amountCents - feeCents), bank_fee_policy: link.bankFeePolicy.version } : {};
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       payment_method_types: [paymentMethod],
@@ -6752,6 +6784,7 @@ app.post("/api/guest/payment-links/:token/checkouts", async (req, res) => {
         payment_amount_cents: String(amountCents),
         payment_method_type: paymentMethod,
         payment_price_type: paymentChoice,
+        ...feeMetadata,
         source: "riverpark_guest_payment_link"
       },
       payment_intent_data: {
@@ -6762,6 +6795,7 @@ app.post("/api/guest/payment-links/:token/checkouts", async (req, res) => {
           payment_amount_cents: String(amountCents),
           payment_method_type: paymentMethod,
           payment_price_type: paymentChoice,
+          ...feeMetadata,
           source: "riverpark_guest_payment_link"
         }
       },
@@ -6770,7 +6804,7 @@ app.post("/api/guest/payment-links/:token/checkouts", async (req, res) => {
           quantity: 1,
           price_data: {
             currency: "usd",
-            unit_amount: amountCents,
+            unit_amount: amountCents - feeCents,
             product_data: {
               name: "Riverpark RV Resort stay payment",
               description: `Reservation #${reservation.id} · Site ${
@@ -6778,13 +6812,24 @@ app.post("/api/guest/payment-links/:token/checkouts", async (req, res) => {
               }`
             }
           }
-        }
-      ]
+        },
+        ...(feeCents > 0 ? [{ quantity: 1, price_data: { currency: 'usd', unit_amount: feeCents,
+          product_data: { name: 'Bank processing fee', description: officePaymentNotice } } }] : [])
+      ],
+      ...(feeCents > 0 ? { custom_text: { submit: { message: `Includes a $${(feeCents / 100).toFixed(2)} bank processing fee. ${officePaymentNotice}` } } } : {})
     });
 
     if (savePaymentMethod) await savedPaymentMethods.rememberSession(session, reservation, stripeCustomerId);
 
-    await pool.query(
+    if (feeCents > 0) {
+      await pool.query(`INSERT INTO stripe_payment_records
+        (reservation_id,stripe_checkout_session_id,amount_cents,currency,payment_status,activate_reservation_on_payment,
+         checkout_url,stripe_customer_email,stripe_payment_method_type,
+         bank_processing_fee_cents,bank_processing_fee_policy,bank_processing_fee_accepted_at)
+        VALUES($1,$2,$3,$4,$5,FALSE,$6,$7,$8,$9,$10::jsonb,now())`,
+      [reservation.id,session.id,amountCents,session.currency || 'usd',session.payment_status || 'unpaid',
+        session.url,reservation.email || null,paymentMethod,feeCents,JSON.stringify(link.bankFeePolicy)]);
+    } else await pool.query(
       `
         INSERT INTO stripe_payment_records (
           reservation_id,
@@ -6815,9 +6860,14 @@ app.post("/api/guest/payment-links/:token/checkouts", async (req, res) => {
       reservationId: reservation.id,
       checkoutUrl: session.url,
       paymentMethod: paymentChoice,
-      amount: (amountCents / 100).toFixed(2)
+      amount: (amountCents / 100).toFixed(2),
+      cashAmount: cashAmount.toFixed(2),
+      bankProcessingFee: (feeCents / 100).toFixed(2)
     });
   } catch (error) {
+    if (['42P01','42703'].includes(error.code)) return res.status(503).json({
+      message: 'Online bank payments are temporarily unavailable. Cash and check are accepted in our office with no processing fee.'
+    });
     return res.status(500).json({ message: error.message });
   }
 });
@@ -7282,57 +7332,6 @@ app.put("/api/monthly/rates", async (req, res) => {
   if (values.some((value) => !Number.isFinite(value) || value < 0)) return res.status(400).json({ message: "All monthly rates must be zero or greater." });
   try {
     const result = await pool.query(`UPDATE monthly_rate_settings SET on_river_summer_rate=$1, on_river_winter_rate=$2, off_river_summer_rate=$3, off_river_winter_rate=$4, updated_at=now() WHERE id=true RETURNING *`, values);
-    res.json(result.rows[0]);
-  } catch (error) { res.status(500).json({ message: error.message }); }
-});
-
-app.get("/api/reservations/:id/monthly-meter-readings", async (req, res) => {
-  try {
-    const result = await pool.query(`SELECT id, reading, reading_date::text, note, created_at FROM monthly_meter_readings WHERE reservation_id=$1 ORDER BY reading_date DESC, id DESC`, [req.params.id]);
-    res.json(result.rows);
-  } catch (error) { res.status(500).json({ message: error.message }); }
-});
-
-app.post("/api/reservations/:id/monthly-meter-readings", async (req, res) => {
-  const reading = Number(req.body?.reading);
-  if (!Number.isFinite(reading) || reading < 0) return res.status(400).json({ message: "Enter a valid non-negative meter reading." });
-  try {
-    const previousResult = await pool.query(`SELECT reading FROM public.monthly_meter_readings WHERE reservation_id=$1 ORDER BY reading_date DESC, id DESC LIMIT 1`, [req.params.id]);
-    const previousReading = previousResult.rows[0]?.reading === undefined ? null : Number(previousResult.rows[0].reading);
-    const usage = Math.max(reading - (previousReading ?? 0), 0);
-    const electricCharge = Math.max(usage * 0.17 - 75, 0);
-    const result = await pool.query(`INSERT INTO monthly_meter_readings (reservation_id, reading, reading_date, note) VALUES ($1,$2,COALESCE($3::date,CURRENT_DATE),$4) RETURNING id, reading, reading_date::text, note, created_at`, [req.params.id, reading, req.body?.readingDate || null, String(req.body?.note || "")]);
-    await pool.query("UPDATE reservations SET electric_meter_reading=$2 WHERE id=$1", [req.params.id, reading]);
-    let billingMessage = null;
-    if (req.body?.prepareBillingMessage === true) {
-      const reservation = await fetchReservationDetails(pool, req.params.id);
-      const chargesResult = await pool.query(`SELECT description, amount FROM public.monthly_recurring_charges WHERE reservation_id=$1 AND active=true ORDER BY id`, [req.params.id]);
-      const recurringCharges = chargesResult.rows;
-      const recurringTotal = recurringCharges.reduce((total, charge) => total + Number(charge.amount || 0), 0);
-      const rent = Number(reservation?.monthlyRentPrice || 0);
-      const total = roundCurrency(rent + recurringTotal + electricCharge);
-      const baseUrl = String(process.env.CLIENT_ORIGIN || "").split(",")[0].trim().replace(/\/+$/, "");
-      const token = createGuestPaymentLinkToken(reservation.id, total);
-      const paymentUrl = `${baseUrl}/?pay=${encodeURIComponent(token)}`;
-      const phone = normalizeSmsPhoneNumber(reservation.phone_number);
-      const lines = ["Riverpark RV Resort", `Monthly statement for ${reservation.first_name || "guest"}:`, `Rent: $${rent.toFixed(2)}`];
-      recurringCharges.forEach((charge) => lines.push(`${charge.description}: $${Number(charge.amount).toFixed(2)}`));
-      if (electricCharge > 0) lines.push(`Electric (${usage} kWh): $${electricCharge.toFixed(2)}`);
-      lines.push(`Total due: $${total.toFixed(2)}`, `Pay by card or bank account: ${paymentUrl}`);
-      const body = addSmsComplianceFooter(lines.join("\n"));
-      billingMessage = { total, paymentUrl, to: phone, body };
-    }
-    res.status(201).json({ ...result.rows[0], previousReading, usage, electricCharge: Number(electricCharge.toFixed(2)), billingMessage });
-  } catch (error) { res.status(500).json({ message: error.message }); }
-});
-
-app.put("/api/reservations/:id/monthly-settings", async (req, res) => {
-  const rent = Number(req.body?.monthlyRentPrice);
-  const day = Number(req.body?.monthlyBillingDay);
-  if (!Number.isFinite(rent) || rent < 0 || !Number.isInteger(day) || day < 1 || day > 31) return res.status(400).json({ message: "Enter a valid monthly rate and billing day (1–31)." });
-  try {
-    const result = await pool.query(`UPDATE reservations SET monthly_rent_price=$2, monthly_billing_day=$3, monthly_summer_rate=$4, monthly_winter_rate=$5 WHERE id=$1 RETURNING id, monthly_rent_price, monthly_billing_day, monthly_summer_rate, monthly_winter_rate`, [req.params.id, rent, day, req.body?.monthlySummerRate ? Number(req.body.monthlySummerRate) : null, req.body?.monthlyWinterRate ? Number(req.body.monthlyWinterRate) : null]);
-    if (!result.rowCount) return res.status(404).json({ message: "Reservation not found." });
     res.json(result.rows[0]);
   } catch (error) { res.status(500).json({ message: error.message }); }
 });
@@ -8769,21 +8768,30 @@ app.post("/api/reservations/:id/payment-links", async (req, res) => {
     const requestedAmount = Number(req.body?.customAmount);
     const requestedCardAmount = Number(req.body?.customCardAmount);
     const { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount } = getRemainingBalancePaymentAmounts(reservation);
-    const bankAmount = Number.isFinite(requestedAmount) && requestedAmount > 0 ? roundCurrency(requestedAmount) : remainingBankAmount;
-    const cardAmount = Number.isFinite(requestedCardAmount) && requestedCardAmount > 0
+    const cashAmount = Number.isFinite(requestedAmount) && requestedAmount > 0 ? roundCurrency(requestedAmount) : remainingBankAmount;
+    const bankOnly = isMonthlyAccount(reservation, reservation.siteStays);
+    const cardAmount = bankOnly ? null : Number.isFinite(requestedCardAmount) && requestedCardAmount > 0
       ? roundCurrency(requestedCardAmount)
-      : (Number.isFinite(requestedAmount) && requestedAmount > 0 ? getCardPrice(bankAmount) : remainingCardAmount);
+      : (Number.isFinite(requestedAmount) && requestedAmount > 0 ? getCardPrice(cashAmount) : remainingCardAmount);
+    const feePolicy = Number.isFinite(requestedAmount) && requestedAmount > 0
+      && bankOnly ? bankFeePolicy() : null;
+    const { bankAmount, bankProcessingFee } = bankPaymentAmounts(cashAmount, feePolicy);
 
     if (!toAmountCents(bankAmount)) {
       return res.status(400).json({ message: "This reservation does not have any unpaid nights." });
     }
 
     const description = String(req.body?.description || "").trim().slice(0, 200);
+    if (bankProcessingFee > 0) {
+      await pool.query('SELECT bank_processing_fee_cents,bank_processing_fee_policy,bank_processing_fee_accepted_at FROM stripe_payment_records LIMIT 0');
+    }
     const token = createGuestPaymentLinkToken(
       reservation.id,
-      Number.isFinite(requestedAmount) && requestedAmount > 0 ? bankAmount : null,
+      Number.isFinite(requestedAmount) && requestedAmount > 0 ? cashAmount : null,
       description,
-      Number.isFinite(requestedCardAmount) && requestedCardAmount > 0 ? cardAmount : null
+      Number.isFinite(requestedCardAmount) && requestedCardAmount > 0 ? cardAmount : null,
+      feePolicy,
+      bankOnly
     );
     const paymentUrl = `${baseUrl}/?pay=${encodeURIComponent(token)}`;
 
@@ -8792,11 +8800,18 @@ app.post("/api/reservations/:id/payment-links", async (req, res) => {
       paymentUrl,
       checkoutUrl: paymentUrl,
       bankAmount: bankAmount.toFixed(2),
-      cardAmount: cardAmount.toFixed(2),
+      cardAmount: cardAmount == null ? null : cardAmount.toFixed(2),
+      bankOnly,
+      cashAmount: cashAmount.toFixed(2),
+      bankProcessingFee: bankProcessingFee.toFixed(2),
+      officePaymentNotice,
       description,
       expiresInDays: 90
     });
   } catch (error) {
+    if (['42P01','42703'].includes(error.code)) return res.status(503).json({
+      message: 'Run sql/2026-11-30_monthly_bank_processing_fees.sql before generating monthly links with a bank fee.'
+    });
     return res.status(500).json({ message: error.message });
   }
 });
@@ -9249,6 +9264,7 @@ registerBalanceWaiverRoutes(app, {pool,getReservation:fetchReservationDetails,no
 registerCombinedBookingRoutes(app, {pool,getReservation:fetchReservationDetails,notify:broadcastAdminDataChange});
 registerCheckoutReturnRoutes(app, { pool, stripe });
 registerMonthlyOfficePaymentRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
+registerMonthlyBillingRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
 registerManualChargeRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
 savedPaymentMethods.registerRoutes(app);
 

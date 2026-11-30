@@ -2336,6 +2336,7 @@ function PublicPaymentPage({ token }) {
   const [openingPaymentMethod, setOpeningPaymentMethod] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [storageAccepted, setStorageAccepted] = useState(false);
+  const [bankFeeAccepted, setBankFeeAccepted] = useState(false);
   const params = new URLSearchParams(window.location.search);
   const returnStatus = params.get("pay_status") || "";
   const returnPaymentChoice = params.get("payment_choice") || "";
@@ -2354,6 +2355,7 @@ function PublicPaymentPage({ token }) {
 
         if (!isCancelled) {
           setPaymentDetails(result);
+          setBankFeeAccepted(false);
         }
       } catch (error) {
         if (!isCancelled) {
@@ -2384,6 +2386,8 @@ function PublicPaymentPage({ token }) {
           body: JSON.stringify({
             paymentMethod,
             paymentMethodStorageAccepted: storageAccepted,
+            bankProcessingFeeAccepted: paymentMethod === 'bank' && bankFeeAccepted,
+            bankProcessingFeeCents: Math.round(Number(paymentDetails.bankProcessingFee || 0) * 100),
             baseUrl: window.location.origin,
           }),
         }
@@ -2458,31 +2462,39 @@ function PublicPaymentPage({ token }) {
             ) : (
               <>
                 <p className="public-payment-help public-payment-action-heading">
-                  <strong>Click here to pay by bank/card.</strong>
+                  <strong>{paymentDetails.bankOnly ? 'Pay securely by bank account.' : 'Click here to pay by bank/card.'}</strong>
                 </p>
                 <SavePaymentConsent checked={storageAccepted} onChange={setStorageAccepted} disabled={Boolean(openingPaymentMethod)} />
-                <div className="public-payment-options">
+                <div className={`public-payment-options${paymentDetails.bankOnly ? ' bank-only' : ''}`}>
                   <article>
                     <span className="eyebrow">Bank price</span>
                     <h2>Bank payment</h2>
                     <strong className="public-payment-amount">
                       {formatCurrency(paymentDetails.bankAmount)}
                     </strong>
+                    {Number(paymentDetails.bankProcessingFee) > 0 ? <>
+                      <p>Rent/utilities payment: {formatCurrency(paymentDetails.cashAmount)}<br />
+                        Bank processing fee: {formatCurrency(paymentDetails.bankProcessingFee)}<br />
+                        <strong>Total bank payment: {formatCurrency(paymentDetails.bankAmount)}</strong></p>
+                      <label className="bank-fee-consent"><input type="checkbox" checked={bankFeeAccepted}
+                        disabled={Boolean(openingPaymentMethod)} onChange={event => setBankFeeAccepted(event.target.checked)} />
+                        I accept the {formatCurrency(paymentDetails.bankProcessingFee)} bank processing fee. I can pay cash or check in the office without this fee.</label>
+                    </> : null}
                     <p>
-                      Pay for the unpaid nights from a bank account. Bank
+                      Pay the displayed amount from a bank account. Bank
                       payments may take several business days to confirm.
                     </p>
                     <button
                       type="button"
                       className="primary-button"
-                      disabled={Boolean(openingPaymentMethod)}
+                      disabled={Boolean(openingPaymentMethod) || (Number(paymentDetails.bankProcessingFee) > 0 && !bankFeeAccepted)}
                       onClick={() => startPayment("bank")}>
                       {openingPaymentMethod === "bank"
                         ? "Opening secure payment..."
                         : "Pay by bank account"}
                     </button>
                   </article>
-                  <article>
+                  {!paymentDetails.bankOnly ? <article>
                     <span className="eyebrow">Card price</span>
                     <h2>Credit or debit card</h2>
                     <strong className="public-payment-amount">
@@ -2500,7 +2512,12 @@ function PublicPaymentPage({ token }) {
                         ? "Opening secure payment..."
                         : "Pay by credit or debit card"}
                     </button>
-                  </article>
+                  </article> : null}
+                </div>
+                <div className="public-payment-office-option">
+                  <h2>Pay cash or check in our office — no processing fee</h2>
+                  <strong>{formatCurrency(paymentDetails.cashAmount ?? paymentDetails.bankAmount)}</strong>
+                  <p>We accept cash and checks in the Riverpark RV Resort office at 2956 Rogue River Hwy, Grants Pass, OR 97527. No online payment is needed when paying in the office.</p>
                 </div>
               </>
             )}
@@ -9372,6 +9389,9 @@ export default function App() {
         amount: result.bankAmount,
         bankAmount: result.bankAmount,
         cardAmount: result.cardAmount,
+        cashAmount: result.cashAmount,
+        bankProcessingFee: result.bankProcessingFee,
+        bankOnly: result.bankOnly,
         checkoutUrl: result.paymentUrl || result.checkoutUrl,
         label,
       };
@@ -9455,7 +9475,9 @@ export default function App() {
       "",
       `Hello ${reservation.first_name || "Guest"},`,
       "",
-      "You can securely pay for the unpaid nights using the link below. Choose either bank account or credit card payment:",
+      generatedPaymentLink.bankOnly
+        ? `Pay your monthly rent/utilities securely by bank account. Online bank total: ${formatCurrency(generatedPaymentLink.bankAmount)}${Number(generatedPaymentLink.bankProcessingFee) > 0 ? `, including a ${formatCurrency(generatedPaymentLink.bankProcessingFee)} bank processing fee` : ''}. Cash and check are accepted in our office with no processing fee.`
+        : "You can securely pay for the unpaid nights using the link below. Choose either bank account or credit card payment:",
       generatedPaymentLink.checkoutUrl,
       "",
       "Questions? Call (541) 295-1269.",
@@ -10804,10 +10826,11 @@ export default function App() {
       await apiRequest(`/reservations/${reservation.id}/monthly-settings`, { method: "PUT", body: JSON.stringify({
         monthlyRentPrice: value.rate ?? reservation.monthlyRentPrice ?? 0,
         monthlyBillingDay: value.day ?? reservation.monthlyBillingDay ?? 1,
-        monthlySummerRate: value.summer,
-        monthlyWinterRate: value.winter,
+        monthlySummerRate: value.summer ?? reservation.monthlySummerRate,
+        monthlyWinterRate: value.winter ?? reservation.monthlyWinterRate,
       }) });
       setAdminSaveNotice(`Monthly settings saved for ${reservation.first_name} ${reservation.last_name}.`);
+      setMonthlyChargeAmounts(current => { const next = { ...current }; delete next[reservation.id]; return next; });
       await ensureReservationsLoaded({ force: true });
     } catch (error) { setAdminSaveNotice(error.message); }
   }
@@ -10830,19 +10853,24 @@ export default function App() {
   async function addMonthlyMeterReading(reservation) {
     const value = monthlyEditValues[reservation.id] || {};
     const currentReading = Number(value.meter);
-    let history = monthlyMeterHistory[reservation.id] || [];
-    if (!history.length) {
-      try { history = await apiRequest(`/reservations/${reservation.id}/monthly-meter-readings`); setMonthlyMeterHistory((current) => ({ ...current, [reservation.id]: history })); } catch (error) { setAdminSaveNotice(error.message); return; }
-    }
-    const previousReading = history.length ? Number(history[0].reading) : 0;
-    const usage = Math.max(currentReading - previousReading, 0);
-    const electricCharge = Math.max(usage * 0.17 - 75, 0);
-    if (!Number.isFinite(currentReading) || !window.confirm(`Save meter reading ${currentReading}?\n\nPrevious reading: ${previousReading}\nUsage: ${usage} kWh\nElectric charge: ${formatCurrency(electricCharge)}`)) return;
+    let history;
+    try { history = await apiRequest(`/reservations/${reservation.id}/monthly-meter-readings`); setMonthlyMeterHistory((current) => ({ ...current, [reservation.id]: history })); } catch (error) { setAdminSaveNotice(error.message); return; }
+    const previousReading = history.length ? Number(history[0].reading) : reservation.electricMeterReading ?? null;
+    if (!Number.isFinite(currentReading) || currentReading < 0) { setAdminSaveNotice('Enter a valid non-negative meter reading.'); return; }
+    if (previousReading != null && currentReading < previousReading) { setAdminSaveNotice('The meter is lower than its previous reading. Verify a rollover or replacement before saving.'); return; }
+    const usage = previousReading == null ? null : currentReading - previousReading;
+    const readingMonth = (value.meterDate || today).slice(0, 7);
+    const monthlyUsage = usage == null ? null : usage + history.filter(row => row.reading_date?.slice(0, 7) === readingMonth)
+      .reduce((sum, row) => sum + Number(row.usage_kwh || 0), 0);
+    const electricCharge = monthlyUsage == null ? null : Math.max(monthlyUsage * 0.17 - 75, 0);
+    if (!window.confirm(`Save meter reading ${currentReading}?\n\n${usage == null ? 'First reading: saved as a baseline, with no usage charge.' : `Previous reading: ${previousReading}\nUsage since previous reading: ${usage} kWh\nTotal usage for ${readingMonth}: ${monthlyUsage} kWh\nElectric charge for month: ${formatCurrency(electricCharge)}`}`)) return;
     try {
-      const reading = await apiRequest(`/reservations/${reservation.id}/monthly-meter-readings`, { method: "POST", body: JSON.stringify({ reading: value.meter, readingDate: value.meterDate, prepareBillingMessage: true }) });
-      setMonthlyMeterHistory((current) => ({ ...current, [reservation.id]: [reading, ...(current[reservation.id] || [])] }));
-      if (reading.billingMessage) setMonthlyChargeAmounts(current => ({ ...current, [reservation.id]: Number(reading.billingMessage.total).toFixed(2) }));
-      setAdminSaveNotice("Meter reading saved. Use Send text on the monthly guest card to review a statement.");
+      const reading = await apiRequest(`/reservations/${reservation.id}/monthly-meter-readings`, { method: "POST", body: JSON.stringify({ reading: value.meter, readingDate: value.meterDate }) });
+      setMonthlyMeterHistory((current) => ({ ...current, [reservation.id]: [reading, ...(current[reservation.id] || []).filter(row => String(row.id) !== String(reading.id))] }));
+      setMonthlyChargeAmounts(current => { const next = { ...current }; delete next[reservation.id]; return next; });
+      setAdminSaveNotice(`Meter reading and usage saved${reading.usage == null ? ' as a baseline' : ` (${reading.usage} kWh)`}. Use Send text to review the statement.`);
+      setAddingMonthlyMeter(current => ({ ...current, [reservation.id]: false }));
+      setMonthlyEditValues(current => ({ ...current, [reservation.id]: { ...current[reservation.id], meter: '' } }));
       await ensureReservationsLoaded({ force: true });
     } catch (error) { setAdminSaveNotice(error.message); }
   }
@@ -10872,12 +10900,14 @@ export default function App() {
       const charge = await apiRequest(`/reservations/${reservation.id}/monthly-charges`, { method: "POST", body: JSON.stringify(form) });
       setMonthlyRecurringCharges((current) => ({ ...current, [reservation.id]: [...(current[reservation.id] || []), charge] }));
       setMonthlyChargeForms((current) => ({ ...current, [reservation.id]: { description: "", amount: "" } }));
+      await ensureReservationsLoaded({ force: true });
     } catch (error) { setAdminSaveNotice(error.message); }
   }
 
   async function removeMonthlyRecurringCharge(reservation, chargeId) {
     await apiRequest(`/reservations/${reservation.id}/monthly-charges/${chargeId}`, { method: "DELETE" });
     setMonthlyRecurringCharges((current) => ({ ...current, [reservation.id]: (current[reservation.id] || []).filter((charge) => charge.id !== chargeId) }));
+    await ensureReservationsLoaded({ force: true });
   }
 
   function changeTimelineMonth(offset) {
@@ -12494,12 +12524,12 @@ export default function App() {
                             {formatCurrency(generatedPaymentLink.bankAmount)}
                           </strong>
                         </div>
-                        <div>
+                        {!generatedPaymentLink.bankOnly ? <div>
                           <span>Credit card payment</span>
                           <strong>
                             {formatCurrency(generatedPaymentLink.cardAmount)}
                           </strong>
-                        </div>
+                        </div> : null}
                         <label>
                           Riverpark payment link
                           <input
@@ -13495,6 +13525,7 @@ export default function App() {
               ) : null}
               <details className="monthly-rate-settings-dropdown">
                 <summary>Base monthly rates</summary>
+                <p className="muted small-text">Winter rates apply November 1–April 30. Summer rates start May 1.</p>
                 <div className="monthly-rate-defaults">
                 {[["on_river_summer_rate", "On river summer"], ["on_river_winter_rate", "On river winter"], ["off_river_summer_rate", "Off river summer"], ["off_river_winter_rate", "Off river winter"]].map(([key, label]) => (
                   <label key={key}>{label}<input type="number" min="0" value={monthlyRates[key]} onChange={(event) => setMonthlyRates((current) => ({ ...current, [key]: event.target.value }))} /></label>
@@ -13549,11 +13580,10 @@ export default function App() {
                   const displayStay = currentStays[0] || nextStay || reservation.siteStays?.at(-1);
                   const stayStatus = currentStays.length ? "Staying now" : nextStay ? "Upcoming" : "Past stay";
                   const recurringTotal = (monthlyRecurringCharges[reservation.id] || []).reduce((total, charge) => total + Number(charge.amount || 0), 0);
-                  const chargeAmount =
-                    monthlyChargeAmounts[reservation.id] ??
-                    (Number(reservation.monthlyRentPrice || 0) > 0
-                      ? (Number(reservation.monthlyRentPrice) + recurringTotal).toFixed(2)
-                      : recurringTotal > 0 ? recurringTotal.toFixed(2) : "");
+                  const suggestedCharge = reservation.monthlyStatement?.total
+                    ?? (reservation.monthlyRentPrice != null ? Number(reservation.monthlyRentPrice) + recurringTotal : recurringTotal > 0 ? recurringTotal : null);
+                  const chargeAmount = monthlyChargeAmounts[reservation.id]
+                    ?? (suggestedCharge == null ? "" : Number(suggestedCharge).toFixed(2));
                   const terminalIsBusyForReservation =
                     terminalPayment?.reservationId === reservation.id &&
                     ["in_progress", "finalizing"].includes(
@@ -13605,7 +13635,8 @@ export default function App() {
                       <div className="monthly-stay-details">
                         <div><span>Arrival</span><strong>{formatDisplayDate(displayStay?.arrival_date)}</strong></div>
                         <div><span>Departure</span><strong>{formatLeaveDate(displayStay?.leave_date)}</strong></div>
-                        <div><span>Monthly rate</span><strong>{Number(reservation.monthlyRentPrice) > 0 ? formatCurrency(reservation.monthlyRentPrice) : "Not set"}</strong></div>
+                        <div><span>Monthly rate{reservation.monthlySeason ? ` (${reservation.monthlySeason})` : ''}</span><strong>{reservation.monthlyRentPrice != null ? formatCurrency(reservation.monthlyRentPrice) : "Not set"}</strong></div>
+                        {reservation.monthlyStatement?.usage != null ? <div><span>Saved electricity this month</span><strong>{reservation.monthlyStatement.usage} kWh · {formatCurrency(reservation.monthlyStatement.electricCharge)}</strong></div> : null}
                         <div><span>Total paid on booking</span><strong>{formatCurrency(reservation.amountPaid || 0)}</strong></div>
                       </div>
                       <div className="monthly-card-actions">
@@ -13616,12 +13647,13 @@ export default function App() {
                       </div>
                       {editingMonthlyCards[reservation.id] ? (
                         <div className="monthly-settings-grid">
-                          <label>Rate for this guest ($)<input type="number" min="0" value={monthlyEditValues[reservation.id]?.rate ?? reservation.monthlyRentPrice ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], rate: event.target.value } }))} /></label>
+                          <label>Summer rent ($, May–October)<input type="number" min="0" value={monthlyEditValues[reservation.id]?.summer ?? reservation.monthlySummerRate ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], summer: event.target.value } }))} /></label>
+                          <label>Winter rent ($, November–April)<input type="number" min="0" value={monthlyEditValues[reservation.id]?.winter ?? reservation.monthlyWinterRate ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], winter: event.target.value } }))} /></label>
                           <label>Billing date<input type="date" value={`${new Date().toISOString().slice(0, 7)}-${String(monthlyEditValues[reservation.id]?.day ?? reservation.monthlyBillingDay ?? 1).padStart(2, "0")}`} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], day: new Date(`${event.target.value}T00:00:00Z`).getUTCDate() } }))} /></label>
                           <button type="button" className="ghost-button" onClick={() => { saveMonthlySettings(reservation); setEditingMonthlyCards((current) => ({ ...current, [reservation.id]: false })); }}>Save changes</button>
                         </div>
                       ) : null}
-                      <MonthlyPaymentsPanel key={`monthly-payments-${reservation.id}`} reservation={reservation} amount={chargeAmount} today={today}
+                      <MonthlyPaymentsPanel key={`monthly-payments-${reservation.id}`} reservation={reservation} amount={chargeAmount} useCustomAmount={monthlyChargeAmounts[reservation.id] != null} today={today}
                         request={apiRequest} onPayment={applyMonthlyRecordedPayment} onPreviewText={openMonthlyTextPreview} />
                       <div className="monthly-meter-actions">
                         <button type="button" className="ghost-button" onClick={() => setAddingMonthlyMeter((current) => ({ ...current, [reservation.id]: !current[reservation.id] }))}>
@@ -13635,13 +13667,13 @@ export default function App() {
                         <div className="monthly-settings-grid">
                           <label>New meter reading<input type="number" min="0" value={monthlyEditValues[reservation.id]?.meter ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], meter: event.target.value } }))} /></label>
                           <label>Reading date<input type="date" value={monthlyEditValues[reservation.id]?.meterDate ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], meterDate: event.target.value } }))} /></label>
-                          <button type="button" className="ghost-button" disabled={!monthlyEditValues[reservation.id]?.meter} onClick={() => { addMonthlyMeterReading(reservation); setAddingMonthlyMeter((current) => ({ ...current, [reservation.id]: false })); }}>Save meter reading</button>
+                          <button type="button" className="ghost-button" disabled={!monthlyEditValues[reservation.id]?.meter} onClick={() => addMonthlyMeterReading(reservation)}>Save meter reading</button>
                         </div>
                       ) : null}
                       {showMonthlyMeterHistory[reservation.id] ? (
                         <div className="monthly-meter-history">
                           <strong>Meter history</strong>
-                          {(monthlyMeterHistory[reservation.id] || []).length ? monthlyMeterHistory[reservation.id].map((reading) => <div key={reading.id}><span>{formatDisplayDate(reading.reading_date)}</span><strong>{reading.reading}</strong></div>) : <p className="muted small-text">No saved meter readings.</p>}
+                          {(monthlyMeterHistory[reservation.id] || []).length ? monthlyMeterHistory[reservation.id].map((reading) => <div key={reading.id}><span>{formatDisplayDate(reading.reading_date)}</span><strong>{reading.reading}</strong><span>{reading.usage_kwh == null ? 'Baseline; no usage calculated' : `${reading.previous_reading == null ? '' : `${reading.previous_reading} → `}${reading.reading}: ${reading.usage_kwh} kWh`}</span></div>) : <p className="muted small-text">No saved meter readings.</p>}
                         </div>
                       ) : null}
                       <details className="monthly-recurring-dropdown" onToggle={(event) => event.currentTarget.open && loadMonthlyCharges(reservation)}>
@@ -13705,7 +13737,8 @@ export default function App() {
                                   Monthly payment link
                                   <input aria-label={`Payment link for ${reservation.first_name} ${reservation.last_name}`} readOnly value={paymentLinkState.link.checkoutUrl} onFocus={(event) => event.target.select()} />
                                 </label>
-                                <p className="muted small-text">{formatCurrency(paymentLinkState.link.bankAmount)} bank · {formatCurrency(paymentLinkState.link.cardAmount)} card</p>
+                                <p className="muted small-text">Cash/check in office: {formatCurrency(paymentLinkState.link.cashAmount ?? chargeAmount)} — no processing fee.<br />
+                                  Online bank: {formatCurrency(paymentLinkState.link.bankAmount)}{Number(paymentLinkState.link.bankProcessingFee) > 0 ? ` (includes ${formatCurrency(paymentLinkState.link.bankProcessingFee)} processing fee)` : ''}{!paymentLinkState.link.bankOnly ? ` · ${formatCurrency(paymentLinkState.link.cardAmount)} card` : ''}</p>
                                 <div className="button-row">
                                   <button type="button" className="ghost-button" onClick={async () => {
                                     try {
@@ -15434,12 +15467,12 @@ export default function App() {
                         {formatCurrency(generatedPaymentLink.bankAmount)}
                       </strong>
                     </div>
-                    <div>
+                    {!generatedPaymentLink.bankOnly ? <div>
                       <span>Credit card payment</span>
                       <strong>
                         {formatCurrency(generatedPaymentLink.cardAmount)}
                       </strong>
-                    </div>
+                    </div> : null}
                     <label>
                       Riverpark payment link
                       <input

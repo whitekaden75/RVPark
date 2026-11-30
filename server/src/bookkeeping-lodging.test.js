@@ -14,6 +14,18 @@ test('monthly estimates use saved rent plus listed bill and do not add recorded 
   assert.equal(data.totals.dailyReceipts,0);assert.equal(data.monthlyDetails.length,1);
 });
 
+test('rent estimates select winter and summer by each report month and use saved meter differences',()=>{
+  const guest={...resident,monthly_rent_price:1100,monthly_summer_rate:1100,monthly_winter_rate:700};
+  const data=report({reservations:[guest],sources:[],from:'2026-10-01',to:'2026-11-30',asOf:'2026-11-30',readings:[
+    {id:1,reservation_id:1,reading:1000,reading_date:'2026-10-01',usage_kwh:500},
+    {id:2,reservation_id:1,reading:1400,reading_date:'2026-11-01',usage_kwh:400},
+    {id:3,reservation_id:1,reading:1700,reading_date:'2026-11-20',usage_kwh:300}
+  ]});
+  assert.equal(data.months[0].monthlyRent,1100);assert.equal(data.months[1].monthlyRent,700);
+  assert.equal(data.months[1].monthlyElectric,44);
+  assert.equal(data.monthlyDetails[1].usage,700);
+});
+
 test('adjusted spreadsheet bills override standard formula and zero is a real utility charge',()=>{
   const adjusted=report({sources:[{...source,usage_kwh:348,electric_amount:29.16}]});
   assert.equal(adjusted.totals.monthlyElectric,29.16);

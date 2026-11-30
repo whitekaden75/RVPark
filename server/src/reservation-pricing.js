@@ -280,7 +280,9 @@ export function buildBillingSummary(reservationRow, totals, paymentEvents = []) 
 }
 
 function buildBaseBillingSummary(reservationRow, totals, paymentEvents = []) {
-  const utilityPrice = calculateUtilityPrice(reservationRow.electric_meter_reading);
+  const utilityPrice = reservationRow.monthly_billing
+    ? reservationRow.monthly_billing.electricCharge
+    : calculateUtilityPrice(reservationRow.electric_meter_reading);
   const selectedPaymentMethod = normalizeReservationPaymentMethod(
     reservationRow.payment_method
   );
@@ -310,7 +312,7 @@ function buildBaseBillingSummary(reservationRow, totals, paymentEvents = []) {
     selectedDailyTotal !== undefined
       ? "standard"
       : reservationRow.billing_mode;
-  const baseEffectiveTotalPrice = getEffectiveReservationTotal(
+  const effectiveTotalBeforeRecurring = getEffectiveReservationTotal(
     effectiveBillingMode,
     totals,
     reservationRow.total_price,
@@ -318,6 +320,9 @@ function buildBaseBillingSummary(reservationRow, totals, paymentEvents = []) {
     utilityPrice,
     useDiscountPrice
   );
+  const baseEffectiveTotalPrice = effectiveBillingMode === 'monthly' && effectiveTotalBeforeRecurring != null
+    ? roundCurrency(effectiveTotalBeforeRecurring + (reservationRow.monthly_billing?.recurringTotal || 0))
+    : effectiveTotalBeforeRecurring;
   const amountPaid = toPriceNumber(reservationRow.amount_paid) ?? 0;
   const depositNights = Number(totals?.numberOfNights) > 7 ? 2 : 1;
   const totalChargeableNights = Number(totals?.chargeableNights);
@@ -519,6 +524,8 @@ function buildBaseBillingSummary(reservationRow, totals, paymentEvents = []) {
     monthlyBillingDay: reservationRow.monthly_billing_day || null,
     monthlySummerRate: toPriceNumber(reservationRow.monthly_summer_rate),
     monthlyWinterRate: toPriceNumber(reservationRow.monthly_winter_rate),
+    monthlySeason: reservationRow.monthly_billing?.season || null,
+    monthlyStatement: reservationRow.monthly_billing || null,
     utilityPrice,
     amountPaid,
     effectiveBillingMode,

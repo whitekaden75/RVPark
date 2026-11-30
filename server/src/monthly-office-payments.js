@@ -34,7 +34,10 @@ export function monthlyOfficePayment(body = {}, today = pacificDate(new Date()))
 }
 
 export function serializeMonthlyPayment(row) {
+  const processingFee = row.payment_source === 'stripe'
+    ? Number(String(row.note || '').match(/Bank processing fee: \$(\d+\.\d{2})/)?.[1] || 0) : 0;
   return { id: row.id, amount: Number(row.amount), paymentSource: row.payment_source,
+    processingFee, totalAmount: Math.round((Number(row.amount) + processingFee) * 100) / 100,
     tenderType: row.tender_type || null, checkNumber: row.check_number || "",
     paymentMonth: row.billing_month?.slice(0, 7) || "", paymentDate: row.payment_date,
     note: row.note || "", recordedAt: row.recorded_at, createdAt: row.created_at };

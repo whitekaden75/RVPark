@@ -1,4 +1,5 @@
 import { bookkeepingRoutes } from './bookkeeping-http.js';
+import { monthlyRateForDate } from './monthly-rates.js';
 
 const dateText = value => value instanceof Date ? value.toISOString().slice(0,10) : String(value || '').slice(0,10);
 const amount = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Math.round(Number(value)*100)/100;
@@ -56,7 +57,9 @@ export function buildLodgingReport({reservations=[],stays=[],sources=[],readings
       if (activeStays.some(stay => dateText(stay.arrival_date)>month || dateText(stay.leave_date)<nextMonth(month))) issues.push('Partial month or site move: verify the full monthly rent estimate.');
       if (!reservation.monthly_billing_day) issues.push('Billing day inferred from spreadsheet or arrival date.');
       const overrides=imported.filter(row => row.rent_override!=null).map(row => amount(row.rent_override));
-      let rent=overrides.length ? overrides[0] : amount(reservation.monthly_rent_price);
+      const seasonalRate=monthlyRateForDate(reservation,allStays,undefined,chargeDate).rent;
+      let rent=overrides.length ? overrides[0] : reservation.monthly_rent_price==null
+        && reservation.monthly_summer_rate==null && reservation.monthly_winter_rate==null ? null : amount(seasonalRate);
       if (new Set(overrides).size>1) {rent=null;issues.push('Conflicting rent overrides.');}
       if (rent==null) issues.push('Saved monthly rent is missing.');
       if (!occupied && !overrides.length) rent=null;
@@ -74,7 +77,10 @@ export function buildLodgingReport({reservations=[],stays=[],sources=[],readings
       } else {
         const ordered=readings.filter(row => String(row.reservation_id)===id).sort((a,b) => dateText(a.reading_date).localeCompare(dateText(b.reading_date)) || Number(a.id)-Number(b.id));
         const current=ordered.filter(row => dateText(row.reading_date)>=month && dateText(row.reading_date)<=end && dateText(row.reading_date)<=cutoff);
-        if (current.length===1) {
+        if (current.length && current.every(row => row.usage_kwh!=null)) {
+          usage=current.reduce((sum,row) => sum+Number(row.usage_kwh),0);
+          electric=amount(Math.max(usage*.17-75,0));electricSource='Saved meter usage';
+        } else if (current.length===1) {
           const reading=current[0], previous=ordered.filter(row => dateText(row.reading_date)<dateText(reading.reading_date)).at(-1);
           if (previous && dateText(previous.reading_date).slice(0,7)===new Date(Date.parse(month)-86400000).toISOString().slice(0,7)) {
             usage=Number(reading.reading)-Number(previous.reading);
@@ -126,12 +132,14 @@ export function registerLodgingRoutes(app,{pool,notify=()=>{}}) {
     try {
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const reservations=await client.query(`SELECT r.id,r.status,r.reservation_term,r.billing_mode,r.monthly_rent_price,r.monthly_billing_day,
+        (to_jsonb(r)->>'monthly_summer_rate')::numeric AS monthly_summer_rate,
+        (to_jsonb(r)->>'monthly_winter_rate')::numeric AS monthly_winter_rate,
         coalesce((to_jsonb(r)->>'monthly_classification')::boolean,false) AS monthly_classification,
         to_jsonb(r)->>'merged_into_reservation_id' AS merged_into_reservation_id,c.first_name,c.last_name
         FROM reservations r LEFT JOIN customers c ON c.id=r.customer_id`);
-      const stays=await client.query('SELECT st.reservation_id,st.arrival_date::text,st.leave_date::text,s.site_number FROM reservation_site_stays st LEFT JOIN rv_sites s ON s.id=st.site_id');
+      const stays=await client.query("SELECT st.reservation_id,st.arrival_date::text,st.leave_date::text,s.site_number,to_jsonb(s)->>'river_category' AS river_category FROM reservation_site_stays st LEFT JOIN rv_sites s ON s.id=st.site_id");
       const sources=await client.query('SELECT * FROM bookkeeping_monthly_utility_sources ORDER BY billing_month,site_number,id');
-      const readings=await client.query('SELECT id,reservation_id,reading,reading_date::text FROM monthly_meter_readings WHERE reading_date<=$1 ORDER BY reservation_id,reading_date,id',[period.to]);
+      const readings=await client.query("SELECT id,reservation_id,reading,reading_date::text,(to_jsonb(m)->>'usage_kwh')::numeric AS usage_kwh FROM monthly_meter_readings m WHERE reading_date<=$1 ORDER BY reservation_id,reading_date,id",[period.to]);
       // Payment events are the canonical dated collections, including Stripe.
       // Do not add amount_paid or imported bank/receipt transactions a second time.
       const payments=await client.query(`SELECT e.id,e.reservation_id,e.amount,e.payment_source,
