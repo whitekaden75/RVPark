@@ -12,6 +12,15 @@ export function monthlySeason(date = pacificDate()) {
   return month >= 5 && month < 11 ? 'summer' : 'winter';
 }
 
+export function monthlyElectricity(usage, date = pacificDate()) {
+  const electricSeason = monthlySeason(date);
+  const electricAllowance = electricSeason === 'summer' ? 75 : 0;
+  const electricRate = 0.17;
+  const electricCharge = usage == null ? 0
+    : Math.round(Math.max(Number(usage) * electricRate - electricAllowance, 0) * 100) / 100;
+  return { electricSeason, electricAllowance, electricRate, electricCharge };
+}
+
 const rate = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 
 export function monthlyRateForDate(reservation, stays = [], rates = defaultMonthlyRates, date = pacificDate()) {

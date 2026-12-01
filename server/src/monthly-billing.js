@@ -1,5 +1,5 @@
 import { isMonthlyAccount } from './bookkeeping-lodging.js';
-import { defaultMonthlyRates, monthlyRateForDate, monthlySeason, pacificDate } from './monthly-rates.js';
+import { defaultMonthlyRates, monthlyRateForDate, monthlySeason, monthlyElectricity, pacificDate } from './monthly-rates.js';
 
 const money = value => Math.round(Number(value) * 100) / 100;
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -16,12 +16,13 @@ export function monthlyStatement({ reservation, stays, rates, readings = [], cha
   const intervals = readings.filter(row => row.reading_date.slice(0, 7) === month && row.reading_date <= today);
   const confirmed = intervals.filter(row => row.usage_kwh != null);
   const usage = confirmed.length ? confirmed.reduce((sum, row) => sum + Number(row.usage_kwh), 0) : null;
-  // Apply the monthly allowance once, including when staff saved several reads.
-  const electricCharge = usage == null ? 0 : money(Math.max(usage * 0.17 - 75, 0));
+  // Electricity uses its own service month, independently of advance rent.
+  // Apply the summer allowance once to the month's combined usage.
+  const electricity = monthlyElectricity(usage, `${month}-01`);
   const recurringCharges = charges.map(row => ({ description: row.description, amount: Number(row.amount) }));
   const recurringTotal = money(recurringCharges.reduce((sum, row) => sum + row.amount, 0));
-  return { month, electricMonth: month, rentMonth, ...seasonal, usage, electricCharge, recurringCharges, recurringTotal,
-    total: seasonal.rent == null ? null : money(seasonal.rent + recurringTotal + electricCharge),
+  return { month, electricMonth: month, rentMonth, ...seasonal, usage, ...electricity, recurringCharges, recurringTotal,
+    total: seasonal.rent == null ? null : money(seasonal.rent + recurringTotal + electricity.electricCharge),
     meterReadings: intervals.map(meterReading),
     latestReading: readings.find(row => row.reading_date <= today) ? meterReading(readings.find(row => row.reading_date <= today)) : null };
 }
@@ -96,7 +97,7 @@ export function registerMonthlyBillingRoutes(app, { pool, getReservation, notify
         const previousReading = numeric(previous?.reading ?? locked.rows[0].electric_meter_reading);
         if (previousReading != null && reading < previousReading) throw fail('The meter is lower than its previous reading. Verify a rollover or replacement before saving.', 409);
         const usage = previousReading == null ? null : reading - previousReading;
-        const charge = usage == null ? null : money(Math.max(usage * 0.17 - 75, 0));
+        const charge = usage == null ? null : monthlyElectricity(usage, readingDate).electricCharge;
         saved = (await client.query(`INSERT INTO monthly_meter_readings
           (reservation_id,reading,reading_date,note,previous_reading,usage_kwh,electric_charge)
           VALUES($1,$2,$3::date,$4,$5,$6,$7)

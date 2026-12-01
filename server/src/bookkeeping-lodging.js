@@ -1,5 +1,5 @@
 import { bookkeepingRoutes } from './bookkeeping-http.js';
-import { monthlyRateForDate } from './monthly-rates.js';
+import { monthlyRateForDate, monthlyElectricity } from './monthly-rates.js';
 
 const dateText = value => value instanceof Date ? value.toISOString().slice(0,10) : String(value || '').slice(0,10);
 const amount = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Math.round(Number(value)*100)/100;
@@ -79,12 +79,12 @@ export function buildLodgingReport({reservations=[],stays=[],sources=[],readings
         const current=ordered.filter(row => dateText(row.reading_date)>=month && dateText(row.reading_date)<=end && dateText(row.reading_date)<=cutoff);
         if (current.length && current.every(row => row.usage_kwh!=null)) {
           usage=current.reduce((sum,row) => sum+Number(row.usage_kwh),0);
-          electric=amount(Math.max(usage*.17-75,0));electricSource='Saved meter usage';
+          electric=monthlyElectricity(usage,month).electricCharge;electricSource='Saved meter usage';
         } else if (current.length===1) {
           const reading=current[0], previous=ordered.filter(row => dateText(row.reading_date)<dateText(reading.reading_date)).at(-1);
           if (previous && dateText(previous.reading_date).slice(0,7)===new Date(Date.parse(month)-86400000).toISOString().slice(0,7)) {
             usage=Number(reading.reading)-Number(previous.reading);
-            if (usage>=0) {electric=amount(Math.max(usage*.17-75,0));electricSource='Meter estimate';}
+            if (usage>=0) {electric=monthlyElectricity(usage,month).electricCharge;electricSource='Meter estimate';}
             else {usage=null;issues.push('Meter decreased; verify rollover or replacement.');}
           } else issues.push('Previous month meter baseline is missing.');
         } else issues.push(current.length>1 ? 'Multiple meter readings in this month; review the billing interval.' : 'No meter reading or electric bill for this month.');

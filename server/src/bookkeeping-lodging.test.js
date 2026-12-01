@@ -22,7 +22,7 @@ test('rent estimates select winter and summer by each report month and use saved
     {id:3,reservation_id:1,reading:1700,reading_date:'2026-11-20',usage_kwh:300}
   ]});
   assert.equal(data.months[0].monthlyRent,1100);assert.equal(data.months[1].monthlyRent,700);
-  assert.equal(data.months[1].monthlyElectric,44);
+  assert.equal(data.months[1].monthlyElectric,119);
   assert.equal(data.monthlyDetails[1].usage,700);
 });
 

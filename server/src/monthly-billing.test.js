@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultMonthlyRates, monthlyRateForDate, monthlySeason, pacificDate } from './monthly-rates.js';
+import { defaultMonthlyRates, monthlyRateForDate, monthlySeason, monthlyElectricity, pacificDate } from './monthly-rates.js';
 import { monthlyStatement } from './monthly-billing.js';
 import { buildBillingSummary, sumReservationTotals } from './reservation-pricing.js';
 
@@ -29,7 +29,7 @@ test('guest winter overrides, zero rent, site moves, and cabin agreements are re
   assert.equal(monthlyRateForDate(reservation, moves, defaultMonthlyRates, '2026-11-20').rent, 600);
 });
 
-test('statements use saved differences, apply one monthly allowance, and exclude other/future months', () => {
+test('winter statements use saved differences with no allowance and exclude other/future months', () => {
   const statement = monthlyStatement({ reservation, stays, rates: defaultMonthlyRates, month: '2026-11', today: '2026-11-30',
     readings: [
       { reading: 3000, reading_date: '2026-12-01', usage_kwh: 1300 },
@@ -38,12 +38,13 @@ test('statements use saved differences, apply one monthly allowance, and exclude
       { reading: 1000, reading_date: '2026-10-01', usage_kwh: 600 }
     ], charges: [{ description: 'Storage', amount: '25' }] });
   assert.equal(statement.rent, 700); assert.equal(statement.usage, 700);
-  assert.equal(statement.electricCharge, 44); assert.equal(statement.total, 769);
+  assert.equal(statement.electricCharge, 119); assert.equal(statement.total, 844);
+  assert.equal(statement.electricAllowance, 0); assert.equal(statement.electricSeason, 'winter');
   assert.equal(statement.meterReadings.length, 2);
   const billing = buildBillingSummary({ ...reservation, monthly_rent_price: statement.rent,
     electric_meter_reading: 1700, monthly_billing: statement }, sumReservationTotals([]));
-  assert.equal(billing.utilityPrice, 44); assert.equal(billing.bankTotalPrice, 769);
-  assert.equal(billing.monthlyStatement.total, 769);
+  assert.equal(billing.utilityPrice, 119); assert.equal(billing.bankTotalPrice, 844);
+  assert.equal(billing.monthlyStatement.total, 844);
 });
 
 test('the first cumulative reading is a baseline and never a full-meter charge', () => {
@@ -57,6 +58,23 @@ test('advance rent uses the next month season while electricity stays in its own
     const statement = monthlyStatement({ reservation, stays, rates: defaultMonthlyRates, month, rentMonth, today: `${month}-30`,
       readings: [{ reading: 1700, previous_reading: 1000, reading_date: `${month}-01`, usage_kwh: 700 }] });
     assert.equal(statement.rent, rent); assert.equal(statement.rentMonth, rentMonth); assert.equal(statement.electricMonth, month);
-    assert.equal(statement.electricCharge, 44); assert.equal(statement.total, rent + 44);
+    const expectedElectric = month.endsWith('-10') ? 44 : 119;
+    assert.equal(statement.electricCharge, expectedElectric); assert.equal(statement.total, rent + expectedElectric);
   }
+});
+
+test('electricity boundaries and the 1182 kWh winter bill apply the allowance only in summer', () => {
+  for (const date of ['2026-11-01','2026-12-01','2027-01-01','2027-04-30']) {
+    assert.equal(monthlyElectricity(1182,date).electricCharge,200.94);
+    assert.equal(monthlyElectricity(100,date).electricCharge,17);
+    assert.equal(monthlyElectricity(1182,date).electricAllowance,0);
+  }
+  for (const date of ['2026-05-01','2026-10-31','2027-05-01']) {
+    assert.equal(monthlyElectricity(1182,date).electricCharge,125.94);
+    assert.equal(monthlyElectricity(100,date).electricCharge,0);
+    assert.equal(monthlyElectricity(1182,date).electricAllowance,75);
+  }
+  const statement=monthlyStatement({reservation,stays,rates:defaultMonthlyRates,month:'2026-05',today:'2026-05-31',
+    readings:[{reading_date:'2026-05-01',usage_kwh:400},{reading_date:'2026-05-20',usage_kwh:300}]});
+  assert.equal(statement.usage,700);assert.equal(statement.electricCharge,44);
 });

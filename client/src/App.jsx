@@ -27,7 +27,7 @@ import {
 import { loadStripe } from "@stripe/stripe-js";
 import CheckInPage from "./CheckInPage.jsx";
 import MonthlyPaymentsPanel from "./MonthlyPaymentsPanel.jsx";
-import { paymentTenderLabel } from "./monthly-payments.js";
+import { paymentTenderLabel, calculateElectricityCharge } from "./monthly-payments.js";
 import CheckoutReturnPage from "./CheckoutReturnPage.jsx";
 import { getCheckoutReturnSessionId } from "./checkout-return.js";
 import { useTerminalReader } from "./useTerminalReader.js";
@@ -1244,7 +1244,7 @@ function calculateUtilityPrice(electricMeterReading) {
     return null;
   }
 
-  return Number(electricMeterReading) * 0.17 - 75;
+  return calculateElectricityCharge(electricMeterReading, getParkDateFromTimestamp(new Date()).slice(0, 7));
 }
 
 function getSiteTypeLabel(site) {
@@ -10862,7 +10862,7 @@ export default function App() {
     const readingMonth = (value.meterDate || today).slice(0, 7);
     const monthlyUsage = usage == null ? null : usage + history.filter(row => row.reading_date?.slice(0, 7) === readingMonth)
       .reduce((sum, row) => sum + Number(row.usage_kwh || 0), 0);
-    const electricCharge = monthlyUsage == null ? null : Math.max(monthlyUsage * 0.17 - 75, 0);
+    const electricCharge = calculateElectricityCharge(monthlyUsage, readingMonth);
     if (!window.confirm(`Save meter reading ${currentReading}?\n\n${usage == null ? 'First reading: saved as a baseline, with no usage charge.' : `Previous reading: ${previousReading}\nUsage since previous reading: ${usage} kWh\nTotal usage for ${readingMonth}: ${monthlyUsage} kWh\nElectric charge for month: ${formatCurrency(electricCharge)}`}`)) return;
     try {
       const reading = await apiRequest(`/reservations/${reservation.id}/monthly-meter-readings`, { method: "POST", body: JSON.stringify({ reading: value.meter, readingDate: value.meterDate }) });

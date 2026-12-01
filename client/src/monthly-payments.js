@@ -14,6 +14,15 @@ export function nextBillingMonth(month) {
   return date.toISOString().slice(0, 7);
 }
 
+export function getElectricityAllowance(month) {
+  const calendarMonth = Number(String(month).slice(5, 7));
+  return calendarMonth >= 5 && calendarMonth <= 10 ? 75 : 0;
+}
+
+export function calculateElectricityCharge(usage, month) {
+  return usage == null ? null : Math.round(Math.max(Number(usage) * 0.17 - getElectricityAllowance(month), 0) * 100) / 100;
+}
+
 export function paymentTenderLabel(payment) {
   const type = payment.tenderType || String(payment.note || "").match(/\bTender:\s*(cash|check|card)\b/i)?.[1]?.toLowerCase();
   if (type === "cash") return "Cash";
@@ -81,11 +90,12 @@ export async function prepareMonthlyPaymentText({ reservation, amount, useCustom
         lines.push(`Meter ${reading.reading_date}: ${reading.reading}; saved usage ${reading.usage_kwh} kWh`);
       } else lines.push(`Meter ${reading.reading_date}: ${reading.reading} (baseline; usage not yet available)`);
     }
+    const allowance = Number(statement.electricAllowance ?? getElectricityAllowance(paymentMonth));
     lines.push(statement.usage == null ? `Electricity for ${monthLabel(paymentMonth)}: no usage charge recorded.`
-      : `Electricity for ${monthLabel(paymentMonth)} (${statement.usage} kWh at $0.17, less $75 allowance): ${money(statement.electricCharge)}`);
+      : `Electricity for ${monthLabel(paymentMonth)} (${statement.usage} kWh at $${Number(statement.electricRate ?? 0.17).toFixed(2)}${allowance > 0 ? `, less ${money(allowance)} summer allowance` : ''}): ${money(statement.electricCharge)}`);
     if (useCustomAmount && requestedAmount !== Number(statement.total)) lines.push(`Statement total: ${money(statement.total)}`, `Requested payment: ${money(requestedAmount)}`);
     const fee = Number(link.bankProcessingFee || 0);
-    lines.push(`Cash/check total: ${money(link.cashAmount ?? requestedAmount)}.`,
+    lines.push(`Cash/check in office total: ${money(link.cashAmount ?? requestedAmount)}.`,
       `Cash and check are accepted in our office with no processing fee.`);
     if (fee > 0) lines.push(`Online bank processing fee: ${money(fee)}.`, `Total if paying online by bank: ${money(link.bankAmount)}.`);
     else lines.push(`Online bank total: ${money(link.bankAmount ?? requestedAmount)}.`);

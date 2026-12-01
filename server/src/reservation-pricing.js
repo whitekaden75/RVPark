@@ -1,4 +1,5 @@
 import { applyManualCharges } from './manual-charges.js';
+import { monthlyElectricity, pacificDate } from './monthly-rates.js';
 
 // Shared booking and check-in calculations. Keep all price types on the same nightly rules.
 
@@ -59,14 +60,14 @@ export function toMeterNumber(value) {
   return value === null || value === undefined || value === "" ? null : Number(value);
 }
 
-export function calculateUtilityPrice(electricMeterReading) {
+export function calculateUtilityPrice(electricMeterReading, date = pacificDate()) {
   const meter = toMeterNumber(electricMeterReading);
 
   if (meter === null) {
     return null;
   }
 
-  return meter * 0.17 - 75;
+  return monthlyElectricity(meter, date).electricCharge;
 }
 
 export function getEffectiveReservationTotal(

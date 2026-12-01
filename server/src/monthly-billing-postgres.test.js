@@ -36,7 +36,9 @@ test('PostgreSQL persists usage across reloads, retries safely, and migrates sea
       CREATE TABLE bookkeeping_monthly_utility_sources(source_key text,reservation_id bigint,source_kind text,usage_kwh numeric);
       INSERT INTO bookkeeping_monthly_utility_sources VALUES('first-source',1,'rv_meter',600);`);
     const migration = await readFile(new URL('../../sql/2026-11-30_monthly_meter_usage_and_seasonal_rates.sql', import.meta.url), 'utf8');
+    const winterMigration = await readFile(new URL('../../sql/2026-11-30_winter_electricity_no_allowance.sql', import.meta.url), 'utf8');
     await pool.query(migration);
+    await pool.query(winterMigration);
     const rates = (await pool.query('SELECT id,monthly_rent_price,monthly_summer_rate,monthly_winter_rate FROM reservations ORDER BY id')).rows;
     assert.equal(Number(rates[0].monthly_winter_rate), 750);
     assert.equal(Number(rates[1].monthly_winter_rate), 600);
@@ -44,6 +46,7 @@ test('PostgreSQL persists usage across reloads, retries safely, and migrates sea
     assert.equal(Number(rates[3].monthly_rent_price), 100); assert.equal(rates[3].monthly_winter_rate, null);
     assert.equal(Number(rates[4].monthly_winter_rate), 1800);
     await pool.query(migration);
+    await pool.query(winterMigration);
     assert.deepEqual((await pool.query('SELECT id,monthly_rent_price,monthly_summer_rate,monthly_winter_rate FROM reservations ORDER BY id')).rows, rates);
     assert.equal(Number((await pool.query('SELECT usage_kwh FROM monthly_meter_readings WHERE reservation_id=1')).rows[0].usage_kwh), 600);
 
@@ -65,13 +68,13 @@ test('PostgreSQL persists usage across reloads, retries safely, and migrates sea
     };
     const saved = await call('post', 'monthly-meter-readings', 2, { reading: 2700, readingDate: '2026-11-15', sendBillingMessage: true });
     assert.equal(saved.code, 201, saved.body.message);
-    assert.equal(saved.body.previous_reading, 2000); assert.equal(saved.body.usage, 700); assert.equal(saved.body.electricCharge, 44);
-    assert.equal(saved.body.monthlyStatement.total, 669);
+    assert.equal(saved.body.previous_reading, 2000); assert.equal(saved.body.usage, 700); assert.equal(saved.body.electricCharge, 119);
+    assert.equal(saved.body.monthlyStatement.total, 744);
     const retry = await call('post', 'monthly-meter-readings', 2, { reading: 2700, readingDate: '2026-11-15' });
     assert.equal(retry.body.usage, 700);
     assert.equal((await pool.query('SELECT count(*) FROM monthly_meter_readings WHERE reservation_id=2')).rows[0].count, '2');
     const reloaded = await call('get', 'monthly-statement', 2, {}, { month: '2026-11' });
-    assert.equal(reloaded.code, 200); assert.equal(reloaded.body.usage, 700); assert.equal(reloaded.body.total, 669);
+    assert.equal(reloaded.code, 200); assert.equal(reloaded.body.usage, 700); assert.equal(reloaded.body.total, 744);
     const history = await call('get', 'monthly-meter-readings', 2);
     assert.equal(history.body[0].previous_reading, 2000); assert.equal(history.body[0].usage_kwh, 700);
     const baseline = await call('post', 'monthly-meter-readings', 3, { reading: 90000, readingDate: '2026-11-01' });
@@ -102,11 +105,20 @@ test('PostgreSQL persists usage across reloads, retries safely, and migrates sea
     // A later legacy SQL import without explicit snapshots still has a difference.
     await pool.query("INSERT INTO monthly_meter_readings(reservation_id,reading,reading_date) VALUES(2,2900,'2026-11-20')");
     const multi = await call('get', 'monthly-statement', 2, {}, { month: '2026-11' });
-    assert.equal(multi.body.usage, 900); assert.equal(multi.body.electricCharge, 78);
+    assert.equal(multi.body.usage, 900); assert.equal(multi.body.electricCharge, 153);
     const concurrent = await Promise.all([1,2].map(() => call('post', 'monthly-meter-readings', 2, { reading: 3000, readingDate: '2026-11-25' })));
     assert.ok(concurrent.every(result => result.code === 201 && result.body.usage === 100));
     assert.equal(concurrent[0].body.id, concurrent[1].body.id);
     assert.equal((await pool.query('SELECT count(*) FROM monthly_meter_readings WHERE reservation_id=2')).rows[0].count, '4');
+    await pool.query(`INSERT INTO monthly_meter_readings(reservation_id,reading,reading_date,previous_reading,usage_kwh,electric_charge)
+      VALUES(1,56249,'2026-11-30',55067,1182,125.94),(1,55067,'2026-10-30',53885,1182,125.94)`);
+    await pool.query(winterMigration);await pool.query(winterMigration);
+    const corrected=(await pool.query("SELECT reading_date::text,electric_charge FROM monthly_meter_reading_details WHERE reservation_id=1 AND usage_kwh=1182 ORDER BY reading_date")).rows;
+    assert.equal(Number(corrected[0].electric_charge),125.94);
+    assert.equal(Number(corrected[1].electric_charge),200.94);
+    for (const [date,expected] of [['2027-04-30',200.94],['2027-05-01',125.94],['2026-10-31',125.94],['2026-11-01',200.94]]) {
+      assert.equal(Number((await pool.query('SELECT monthly_electricity_charge(1182,$1::date) AS charge',[date])).rows[0].charge),expected);
+    }
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
     await pool.end();
