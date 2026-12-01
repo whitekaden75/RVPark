@@ -27,6 +27,7 @@ import {
 import { loadStripe } from "@stripe/stripe-js";
 import CheckInPage from "./CheckInPage.jsx";
 import MonthlyPaymentsPanel from "./MonthlyPaymentsPanel.jsx";
+import MonthlyElectricityCorrections from "./MonthlyElectricityCorrections.jsx";
 import { paymentTenderLabel, calculateElectricityCharge } from "./monthly-payments.js";
 import CheckoutReturnPage from "./CheckoutReturnPage.jsx";
 import { getCheckoutReturnSessionId } from "./checkout-return.js";
@@ -13534,6 +13535,7 @@ export default function App() {
                 </div>
               </details>
             </div>
+            <MonthlyElectricityCorrections request={apiRequest} onPreviewText={openMonthlyTextPreview} />
             <div className="monthly-search-toolbar">
               <label className="monthly-search-field">
                 Find a monthly guest

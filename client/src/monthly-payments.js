@@ -58,7 +58,7 @@ export async function saveMonthlyOfficePayment({ reservationId, payload, request
   return result;
 }
 
-export async function prepareMonthlyPaymentText({ reservation, amount, useCustomAmount = false, paymentMonth, payment, request, baseUrl }) {
+export async function prepareMonthlyPaymentText({ reservation, amount, useCustomAmount = false, paymentMonth, payment, request, baseUrl, correction = false }) {
   if (!String(reservation.phone_number || "").trim()) throw new Error("Add a mobile number to this booking before texting.");
   let body;
   if (payment) {
@@ -79,23 +79,16 @@ export async function prepareMonthlyPaymentText({ reservation, amount, useCustom
         description: `Rent for ${monthLabel(rentMonth)} and electricity for ${monthLabel(paymentMonth)}`, baseUrl })
     });
     if (!link?.paymentUrl) throw new Error("The payment link could not be prepared. Please try again.");
-    const lines = ["Riverpark RV Resort", `Hi ${reservation.first_name || "there"}, your rent for ${monthLabel(rentMonth)} is ready:`,
+    const lines = ["Riverpark RV Resort", correction
+      ? `Hi ${reservation.first_name || "there"}, here is your corrected rent statement for ${monthLabel(rentMonth)}:`
+      : `Hi ${reservation.first_name || "there"}, your rent for ${monthLabel(rentMonth)} is ready:`,
       `Rent for ${monthLabel(rentMonth)} (${statement.season} rate): ${money(statement.rent)}`];
     for (const charge of statement.recurringCharges || []) lines.push(`${charge.description}: ${money(charge.amount)}`);
-    for (const reading of statement.meterReadings || []) {
-      if (reading.previous_reading != null && reading.usage_kwh != null
-        && Math.abs(Number(reading.reading) - Number(reading.previous_reading) - Number(reading.usage_kwh)) < 0.001) {
-        lines.push(`Meter ${reading.reading_date}: ${reading.previous_reading} to ${reading.reading} = ${reading.usage_kwh} kWh`);
-      } else if (reading.usage_kwh != null) {
-        lines.push(`Meter ${reading.reading_date}: ${reading.reading}; saved usage ${reading.usage_kwh} kWh`);
-      } else lines.push(`Meter ${reading.reading_date}: ${reading.reading} (baseline; usage not yet available)`);
-    }
-    const allowance = Number(statement.electricAllowance ?? getElectricityAllowance(paymentMonth));
     lines.push(statement.usage == null ? `Electricity for ${monthLabel(paymentMonth)}: no usage charge recorded.`
-      : `Electricity for ${monthLabel(paymentMonth)} (${statement.usage} kWh at $${Number(statement.electricRate ?? 0.17).toFixed(2)}${allowance > 0 ? `, less ${money(allowance)} summer allowance` : ''}): ${money(statement.electricCharge)}`);
+      : `Electricity for ${monthLabel(paymentMonth)}: ${money(statement.electricCharge)}`);
     if (useCustomAmount && requestedAmount !== Number(statement.total)) lines.push(`Statement total: ${money(statement.total)}`, `Requested payment: ${money(requestedAmount)}`);
     const fee = Number(link.bankProcessingFee || 0);
-    lines.push(`Cash/check in office total: ${money(link.cashAmount ?? requestedAmount)}.`,
+    lines.push(`Cash/check total: ${money(link.cashAmount ?? requestedAmount)}.`,
       `Cash and check are accepted in our office with no processing fee.`);
     if (fee > 0) lines.push(`Online bank processing fee: ${money(fee)}.`, `Total if paying online by bank: ${money(link.bankAmount)}.`);
     else lines.push(`Online bank total: ${money(link.bankAmount ?? requestedAmount)}.`);

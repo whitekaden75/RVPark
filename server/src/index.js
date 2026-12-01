@@ -18,6 +18,7 @@ import { registerCombinedBookingRoutes } from "./combined-bookings.js";
 import { registerCheckoutReturnRoutes } from "./checkout-return.js";
 import { registerMonthlyOfficePaymentRoutes } from "./monthly-office-payments.js";
 import { loadMonthlyBilling, withMonthlyBilling, registerMonthlyBillingRoutes } from "./monthly-billing.js";
+import { registerElectricityCorrectionRoutes } from "./monthly-electricity-corrections.js";
 import { registerManualChargeRoutes } from "./manual-charges.js";
 import { createSavedPaymentMethods, storageConsentVersion, storageConsentText } from "./saved-payment-methods.js";
 import { createTerminalCardStorage } from "./terminal-card-storage.js";
@@ -9265,6 +9266,7 @@ registerCombinedBookingRoutes(app, {pool,getReservation:fetchReservationDetails,
 registerCheckoutReturnRoutes(app, { pool, stripe });
 registerMonthlyOfficePaymentRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
 registerMonthlyBillingRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
+registerElectricityCorrectionRoutes(app, { pool, readToken: readGuestPaymentLinkToken });
 registerManualChargeRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
 savedPaymentMethods.registerRoutes(app);
 

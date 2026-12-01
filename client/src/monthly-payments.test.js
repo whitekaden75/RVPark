@@ -7,6 +7,21 @@ import { monthlyPaymentPayload, monthlyPaymentStorageKey, nextBillingMonth, paym
 
 const reservation = { id: 42, first_name: "Guest", phone_number: "5415550101" };
 const payment = { id: 1, amount: 900, tenderType: "cash", paymentMonth: "2026-11", paymentDate: "2026-11-01" };
+test('corrected November drafts use the repaired quote and a fresh payment link without sending', async () => {
+  const calls = [];
+  const draft = await prepareMonthlyPaymentText({ reservation: { ...reservation, first_name: 'Jodi' },
+    paymentMonth: '2026-11', correction: true, request: async (path, options) => {
+      calls.push(path);
+      if (!options) return { rent: 600, season: 'winter', total: 712.37, usage: 661, electricCharge: 112.37 };
+      assert.equal(JSON.parse(options.body).customAmount, '712.37');
+      return { paymentUrl: 'https://park.example/?pay=fresh', cashAmount: 712.37, bankAmount: 717.37, bankProcessingFee: 5 };
+    } });
+  assert.match(draft.body, /corrected rent statement for December 2026/);
+  assert.match(draft.body, /Electricity for November 2026: \$112\.37/);
+  assert.match(draft.body, /Cash\/check total: \$712\.37/);
+  assert.match(draft.body, /Total if paying online by bank: \$717\.37/);
+  assert.ok(calls.every(path => !/messages|sms/.test(path)));
+});
 test("cash and check receipts show the actual tender, including existing office records", () => {
   assert.equal(paymentTenderLabel(payment), "Cash");
   assert.equal(paymentTenderLabel({ ...payment, tenderType: "check", checkNumber: "0012" }), "Check #0012");
@@ -46,20 +61,20 @@ test("monthly statement buttons prepare a draft and link without ever calling th
   assert.equal(draft.to, "5415550101"); assert.match(draft.body, /November 2026/); assert.match(draft.body, /\$845\.00/);
   assert.match(draft.body, /Hi Guest, your rent for December 2026 is ready/);
   assert.match(draft.body, /Rent for December 2026 \(winter rate\): \$700\.00/);
-  assert.match(draft.body, /1000 to 1700 = 700 kWh/);
-  assert.match(draft.body, /Electricity for November 2026 .*\$119\.00/);
-  assert.doesNotMatch(draft.body,/allowance/i);
+  assert.match(draft.body, /Electricity for November 2026: \$119\.00/);
+  assert.doesNotMatch(draft.body,/Meter |kWh|allowance/i);
   assert.equal(calls[1][1].description, 'Rent for December 2026 and electricity for November 2026');
   assert.match(draft.body, /Storage: \$26\.00/);
   assert.match(draft.body, /Cash and check are accepted in our office with no processing fee/);
   assert.match(draft.body, /Online bank processing fee: \$5\.00/);
-  assert.match(draft.body, /Cash\/check in office total: \$845\.00/);
+  assert.match(draft.body, /Cash\/check total: \$845\.00/);
   assert.match(draft.body, /Total if paying online by bank: \$850\.00/);
   assert.match(draft.body, /Pay securely by bank account: https:\/\/park.example/);
   assert.doesNotMatch(draft.body, /card|credit|debit/i);
   const reloaded = await prepareMonthlyPaymentText({ reservation, paymentMonth: '2026-11',
     request: async (_path, options) => options ? { paymentUrl: 'https://park.example/pay' } : JSON.parse(JSON.stringify(statement)) });
-  assert.match(reloaded.body, /1000 to 1700 = 700 kWh/);
+  assert.match(reloaded.body, /Electricity for November 2026: \$119\.00/);
+  assert.doesNotMatch(reloaded.body,/Meter |kWh|allowance/i);
 });
 
 test('advance rent rolls over December and uses the server quote for the coming season', async () => {
@@ -75,7 +90,7 @@ test('advance rent rolls over December and uses the server quote for the coming 
     } });
   assert.equal(calls[0], '/reservations/42/monthly-statement?month=2027-04&rentMonth=2027-05');
   assert.match(draft.body, /Rent for May 2027 \(summer rate\): \$1,100\.00/);
-  assert.match(draft.body, /Electricity for April 2027 .*\$119\.00/);
+  assert.match(draft.body, /Electricity for April 2027: \$119\.00/);
   assert.doesNotMatch(draft.body,/allowance/i);
 });
 
@@ -136,19 +151,25 @@ test("saving meter readings keeps staff on the monthly card and preview opens th
   assert.equal(state.compose, true); assert.equal(state.page, "messages"); assert.equal(state.form.body, "Review me before sending");
 });
 
-test('Jodi winter text bills all 1182 kWh and names the cash/check in-office option',async()=>{
+test('Jodi winter text matches the requested concise format and retains the correct totals',async()=>{
   const draft=await prepareMonthlyPaymentText({reservation:{...reservation,first_name:'Jodi'},paymentMonth:'2026-11',
     request:async(_path,options)=> options ? {paymentUrl:'https://park.example/pay',cashAmount:800.94,bankAmount:805.94,bankProcessingFee:5}
       : {rent:600,season:'winter',usage:1182,electricCharge:200.94,electricAllowance:0,total:800.94,
         meterReadings:[{previous_reading:55067,reading:56249,reading_date:'2026-11-30',usage_kwh:1182}]}});
-  assert.match(draft.body,/Rent for December 2026 \(winter rate\): \$600\.00/);
-  assert.match(draft.body,/55067 to 56249 = 1182 kWh/);
-  assert.match(draft.body,/Electricity for November 2026 \(1182 kWh at \$0\.17\): \$200\.94/);
-  assert.match(draft.body,/Cash\/check in office total: \$800\.94/);
-  assert.doesNotMatch(draft.body,/allowance|card price/i);
+  assert.equal(draft.body,[
+    'Riverpark RV Resort',
+    'Hi Jodi, your rent for December 2026 is ready:',
+    'Rent for December 2026 (winter rate): $600.00',
+    'Electricity for November 2026: $200.94',
+    'Cash/check total: $800.94.',
+    'Cash and check are accepted in our office with no processing fee.',
+    'Online bank processing fee: $5.00.',
+    'Total if paying online by bank: $805.94.',
+    'Pay securely by bank account: https://park.example/pay'
+  ].join('\n'));
 });
 
-test('summer texts retain the allowance and electricity previews respect the November and May boundaries',async()=>{
+test('summer text omits calculation details while electricity previews retain seasonal allowance rules',async()=>{
   for(const month of ['2026-11','2027-01','2027-04']) {
     assert.equal(getElectricityAllowance(month),0);assert.equal(calculateElectricityCharge(1182,month),200.94);
   }
@@ -158,5 +179,6 @@ test('summer texts retain the allowance and electricity previews respect the Nov
   }
   const draft=await prepareMonthlyPaymentText({reservation,paymentMonth:'2026-10',request:async(_path,options)=>
     options ? {paymentUrl:'https://park.example/pay'} : {rent:600,season:'winter',usage:1182,electricCharge:125.94,electricAllowance:75,total:725.94}});
-  assert.match(draft.body,/less \$75\.00 summer allowance/);
+  assert.match(draft.body,/Electricity for October 2026: \$125\.94/);
+  assert.doesNotMatch(draft.body,/Meter |kWh|allowance/i);
 });
