@@ -17,6 +17,8 @@ import { registerAfterHoursCashRoutes } from "./after-hours-cash.js";
 import { registerCombinedBookingRoutes } from "./combined-bookings.js";
 import { registerCheckoutReturnRoutes } from "./checkout-return.js";
 import { registerMonthlyOfficePaymentRoutes } from "./monthly-office-payments.js";
+import { registerMonthlyPaymentTrackerRoutes } from "./monthly-payment-tracker.js";
+import { registerMonthlyMeterEditRoutes } from "./monthly-meter-edits.js";
 import { loadMonthlyBilling, withMonthlyBilling, registerMonthlyBillingRoutes } from "./monthly-billing.js";
 import { registerElectricityCorrectionRoutes } from "./monthly-electricity-corrections.js";
 import { registerManualChargeRoutes } from "./manual-charges.js";
@@ -9265,6 +9267,8 @@ registerBalanceWaiverRoutes(app, {pool,getReservation:fetchReservationDetails,no
 registerCombinedBookingRoutes(app, {pool,getReservation:fetchReservationDetails,notify:broadcastAdminDataChange});
 registerCheckoutReturnRoutes(app, { pool, stripe });
 registerMonthlyOfficePaymentRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
+registerMonthlyPaymentTrackerRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
+registerMonthlyMeterEditRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
 registerMonthlyBillingRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });
 registerElectricityCorrectionRoutes(app, { pool, readToken: readGuestPaymentLinkToken });
 registerManualChargeRoutes(app, { pool, getReservation: fetchReservationDetails, notify: broadcastAdminDataChange });

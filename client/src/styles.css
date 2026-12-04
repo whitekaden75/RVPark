@@ -1994,6 +1994,205 @@ select option {
   background: #f0f5ef;
 }
 
+.monthly-view-tabs {
+  margin: 0 0 20px;
+  border-bottom: 1px solid rgba(36, 74, 49, 0.14);
+}
+
+.monthly-tracker-toolbar,
+.monthly-meter-history-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.monthly-tracker-toolbar label {
+  display: grid;
+  gap: 6px;
+}
+
+.monthly-tracker-scroll {
+  overflow-x: auto;
+  margin: 20px 0;
+  border: 1px solid #d7e1d5;
+  border-radius: 12px;
+}
+
+.monthly-tracker-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  font-size: .85rem;
+}
+
+.monthly-tracker-table caption {
+  text-align: left;
+  padding: 12px;
+  font-weight: 600;
+}
+
+.monthly-tracker-table th,
+.monthly-tracker-table td {
+  padding: 8px;
+  border-top: 1px solid #e2e9df;
+  text-align: center;
+}
+
+.monthly-tracker-table th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 180px;
+  background: #f2f6ef;
+  text-align: left;
+}
+
+.monthly-tracker-table small {
+  display: block;
+  font-weight: 400;
+  margin-top: 4px;
+}
+
+.monthly-tracker-cell {
+  display: block;
+  width: 100%;
+  min-width: 85px;
+  min-height: 44px;
+  padding: 8px;
+  border: 1px solid #d5ddd2;
+  border-radius: 8px;
+  background: #fff;
+  color: #596554;
+  cursor: pointer;
+}
+
+.monthly-tracker-cell.is-paid {
+  color: #1d512b;
+  background: #dff0df;
+  border-color: #80b38b;
+  font-weight: 700;
+}
+
+.monthly-tracker-cell.has-payment {
+  color: #684712;
+  background: #fff1cd;
+}
+
+.monthly-tracker-cell[aria-pressed="true"] {
+  outline: 2px solid #244a31;
+  outline-offset: 2px;
+}
+
+.monthly-tracker-detail {
+  margin-top: 20px;
+}
+
+.monthly-meter-history .monthly-meter-history-content,
+.monthly-meter-history .monthly-meter-history-item {
+  display: block;
+}
+
+.monthly-meter-history-item {
+  padding: 12px 0;
+  border-bottom: 1px solid #d7e1d5;
+}
+
+.monthly-meter-edit-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.monthly-meter-edit-form fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.monthly-meter-edit-review {
+  background: #f2f6ef;
+  border: 1px solid #d7e1d5;
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.monthly-meter-intro {
+  margin: 0 0 20px;
+}
+
+.monthly-meter-list {
+  display: grid;
+  gap: 12px;
+}
+
+.monthly-meter-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(0, 4fr) auto;
+  align-items: end;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid rgba(36, 74, 49, 0.14);
+  border-radius: 14px;
+  background: #fff;
+}
+
+.monthly-meter-site {
+  align-self: center;
+}
+
+.monthly-meter-site h3 {
+  margin: 0;
+  color: #244a31;
+}
+
+.monthly-meter-entry {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(150px, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.monthly-meter-entry label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: .8rem;
+}
+
+.monthly-meter-entry input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.monthly-meter-row > .monthly-meter-history {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 1100px) {
+  .monthly-meter-row {
+    grid-template-columns: 1fr auto;
+  }
+
+  .monthly-meter-entry {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .monthly-meter-entry button {
+    grid-column: 1 / -1;
+  }
+
+  .monthly-meter-history-toggle {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+
 .monthly-overview p {
   margin: 8px 0 0;
 }

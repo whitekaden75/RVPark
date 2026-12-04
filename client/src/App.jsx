@@ -13,8 +13,6 @@ import {
   DialogTitle,
   Paper,
   Stack,
-  Tab,
-  Tabs,
   TextField,
   Typography,
 } from "@mui/material";
@@ -28,6 +26,13 @@ import { loadStripe } from "@stripe/stripe-js";
 import CheckInPage from "./CheckInPage.jsx";
 import MonthlyPaymentsPanel from "./MonthlyPaymentsPanel.jsx";
 import MonthlyElectricityCorrections from "./MonthlyElectricityCorrections.jsx";
+import MonthlyMetersPanel from "./MonthlyMetersPanel.jsx";
+import MonthlyPaymentTracker from "./MonthlyPaymentTracker.jsx";
+import MonthlyWorkspace from "./MonthlyWorkspace.jsx";
+import Search from "@mui/icons-material/Search";
+import CreditCard from "@mui/icons-material/CreditCard";
+import KeyboardArrowDown from "@mui/icons-material/KeyboardArrowDown";
+import ElectricMeterOutlined from "@mui/icons-material/ElectricMeterOutlined";
 import { paymentTenderLabel, calculateElectricityCharge } from "./monthly-payments.js";
 import CheckoutReturnPage from "./CheckoutReturnPage.jsx";
 import { getCheckoutReturnSessionId } from "./checkout-return.js";
@@ -6493,7 +6498,6 @@ export default function App() {
   const [monthlyChargeAmounts, setMonthlyChargeAmounts] = useState({});
   const [monthlyEditValues, setMonthlyEditValues] = useState({});
   const [editingMonthlyCards, setEditingMonthlyCards] = useState({});
-  const [addingMonthlyMeter, setAddingMonthlyMeter] = useState({});
   const [showMonthlyMeterHistory, setShowMonthlyMeterHistory] = useState({});
   const [monthlyRecurringCharges, setMonthlyRecurringCharges] = useState({});
   const [monthlyChargeForms, setMonthlyChargeForms] = useState({});
@@ -6502,8 +6506,14 @@ export default function App() {
     on_river_summer_rate: 1100, on_river_winter_rate: 700,
     off_river_summer_rate: 900, off_river_winter_rate: 600,
   });
-  const [monthlySearch, setMonthlySearch] = useState("");
-  const [monthlySiteFilter, setMonthlySiteFilter] = useState("");
+  const [monthlyView, setMonthlyView] = useState("tracking");
+  const [monthlyFilters, setMonthlyFilters] = useState({});
+  const { search: monthlySearch = "", site: monthlySiteFilter = "", stay: monthlyStayFilter = "current" } = monthlyFilters[monthlyView] || {};
+  function updateMonthlyFilters(patch, view = monthlyView) {
+    setMonthlyFilters(current => ({ ...current, [view]: { ...current[view], ...patch } }));
+  }
+  const [expandedMonthlyGuest, setExpandedMonthlyGuest] = useState(null);
+  const [openedMonthlyGuests, setOpenedMonthlyGuests] = useState({});
   const [generatedPaymentLink, setGeneratedPaymentLink] = useState(null);
   const [paymentLinkStates, setPaymentLinkStates] = useState({});
   const pendingPaymentLinks = useRef(new Set());
@@ -7551,9 +7561,8 @@ export default function App() {
     (reservation) => {
       const siteNumbers = (reservation.siteStays || []).map((stay) => String(stay.site_number || "").trim());
       if (monthlySiteFilter && !siteNumbers.includes(monthlySiteFilter)) return false;
-      if (!monthlySearchValue) {
-        return monthlySiteFilter || getCurrentMonthlyStays(reservation, today).length > 0;
-      }
+      if (monthlyStayFilter === "current" && !getCurrentMonthlyStays(reservation, today).length) return false;
+      if (!monthlySearchValue) return true;
 
       const guestName = `${reservation.first_name || ""} ${
         reservation.last_name || ""
@@ -10870,7 +10879,6 @@ export default function App() {
       setMonthlyMeterHistory((current) => ({ ...current, [reservation.id]: [reading, ...(current[reservation.id] || []).filter(row => String(row.id) !== String(reading.id))] }));
       setMonthlyChargeAmounts(current => { const next = { ...current }; delete next[reservation.id]; return next; });
       setAdminSaveNotice(`Meter reading and usage saved${reading.usage == null ? ' as a baseline' : ` (${reading.usage} kWh)`}. Use Send text to review the statement.`);
-      setAddingMonthlyMeter(current => ({ ...current, [reservation.id]: false }));
       setMonthlyEditValues(current => ({ ...current, [reservation.id]: { ...current[reservation.id], meter: '' } }));
       await ensureReservationsLoaded({ force: true });
     } catch (error) { setAdminSaveNotice(error.message); }
@@ -10883,12 +10891,21 @@ export default function App() {
       try {
         const readings = await apiRequest(`/reservations/${reservation.id}/monthly-meter-readings`);
         setMonthlyMeterHistory((current) => ({ ...current, [reservation.id]: readings }));
-      } catch (error) { setAdminSaveNotice(error.message); }
+      } catch (error) {
+        setShowMonthlyMeterHistory(current => ({ ...current, [reservation.id]: false }));
+        setAdminSaveNotice(error.message);
+      }
     }
   }
 
-  async function loadMonthlyCharges(reservation) {
-    if (monthlyRecurringCharges[reservation.id]) return;
+  function applyMonthlyMeterEdit(reservation, readings) {
+    setMonthlyMeterHistory(current => ({ ...current, [reservation.id]: readings }));
+    setMonthlyChargeAmounts(current => { const next = { ...current }; delete next[reservation.id]; return next; });
+    ensureReservationsLoaded({ force: true }).catch(error => setAdminSaveNotice(error.message));
+  }
+
+  async function loadMonthlyCharges(reservation, { force = false } = {}) {
+    if (monthlyRecurringCharges[reservation.id] && !force) return;
     try {
       const charges = await apiRequest(`/reservations/${reservation.id}/monthly-charges`);
       setMonthlyRecurringCharges((current) => ({ ...current, [reservation.id]: charges }));
@@ -10941,10 +10958,9 @@ export default function App() {
         activeCheckInReservationId === terminalPayment.reservationId) ||
       (activePage === "schedule" &&
         activeScheduleReservation?.id === terminalPayment.reservationId) ||
-      (activePage === "monthly" &&
-        monthlyReservations.some(
-          (reservation) => reservation.id === terminalPayment.reservationId
-        )) ||
+      (activePage === "monthly" && monthlyView === "billing" &&
+        String(expandedMonthlyGuest) === String(terminalPayment.reservationId) &&
+        filteredMonthlyReservations.some(reservation => String(reservation.id) === String(expandedMonthlyGuest))) ||
       (activePage === "reservation" &&
         createdReservation?.id === terminalPayment.reservationId)
     : false;
@@ -13485,96 +13501,92 @@ export default function App() {
         ) : null}
 
         {activePage === "monthly" ? (
-          <Paper component="section" className="card" elevation={0}>
-            <div className="page-section-header">
-              <h2>Monthly Guests</h2>
-              <div className="section-actions">
-                <button
-                  type="button"
-                  className="ghost-button"
-                  onClick={() => setMonthlyChargeAmounts({})}>
-                  Reset charge amounts
-                </button>
-              </div>
+          <MonthlyWorkspace view={monthlyView} onView={setMonthlyView} today={formatDisplayDate(today)}
+            currentGuests={hasLoadedReservations ? currentMonthlyReservations.length : null}>
+            <div hidden={monthlyView !== "tracking"}>
+              <MonthlyPaymentTracker reservations={monthlyReservations} today={today} request={apiRequest}
+                active={monthlyView === "tracking"} guestsLoading={!hasLoadedReservations && !errorMessage}
+                onPayment={applyMonthlyRecordedPayment} onPreviewText={openMonthlyTextPreview} />
             </div>
-            <div className="monthly-overview">
-              <div>
-                <span className="eyebrow">Staying today · {formatDisplayDate(today)}</span>
-                <p className="monthly-current-count">
-                  {hasLoadedReservations ? currentMonthlyReservations.length : "—"}
-                  <span>monthly {currentMonthlyReservations.length === 1 ? "guest" : "guests"}</span>
-                </p>
-                <p className="muted">Choose a guest, enter an amount, and collect payment.</p>
-              </div>
-              <div className="button-row monthly-terminal-status">
-                <span
-                  className={`status-badge ${
-                    terminalReader?.status === "online" ? "active" : "pending"
-                  }`}>
-                  Terminal: {terminalReader?.status || "unavailable"}
-                </span>
-                <button
-                  type="button"
-                  className="ghost-button"
-                  disabled={isRefreshingTerminalReader}
-                  onClick={refreshTerminalReaderStatus}>
-                  {isRefreshingTerminalReader ? "Refreshing..." : "Refresh Terminal"}
-                </button>
-              </div>
-              {isMonthlyPageLoading ? (
-                <p className="muted">Loading monthly guests...</p>
-              ) : null}
-              <details className="monthly-rate-settings-dropdown">
-                <summary>Base monthly rates</summary>
-                <p className="muted small-text">Winter rates apply November 1–April 30. Summer rates start May 1.</p>
-                <div className="monthly-rate-defaults">
-                {[["on_river_summer_rate", "On river summer"], ["on_river_winter_rate", "On river winter"], ["off_river_summer_rate", "Off river summer"], ["off_river_winter_rate", "Off river winter"]].map(([key, label]) => (
-                  <label key={key}>{label}<input type="number" min="0" value={monthlyRates[key]} onChange={(event) => setMonthlyRates((current) => ({ ...current, [key]: event.target.value }))} /></label>
-                ))}
-                <button type="button" className="ghost-button" onClick={async () => { try { await apiRequest("/monthly/rates", { method: "PUT", body: JSON.stringify({ onRiverSummerRate: monthlyRates.on_river_summer_rate, onRiverWinterRate: monthlyRates.on_river_winter_rate, offRiverSummerRate: monthlyRates.off_river_summer_rate, offRiverWinterRate: monthlyRates.off_river_winter_rate }) }); setAdminSaveNotice("Base monthly rates saved."); } catch (error) { setAdminSaveNotice(error.message); } }}>Save base rates</button>
+
+            {monthlyView === "settings" ? <div className="monthly-workspace-stack">
+              <section className="fin-panel">
+                <div className="fin-section-title"><div><h2>Base monthly rates</h2><p>Summer runs May–October. Winter runs November–April.</p></div></div>
+                <form className="monthly-settings-grid" onSubmit={async event => {
+                  event.preventDefault();
+                  try {
+                    await apiRequest("/monthly/rates", { method: "PUT", body: JSON.stringify({
+                      onRiverSummerRate: monthlyRates.on_river_summer_rate,
+                      onRiverWinterRate: monthlyRates.on_river_winter_rate,
+                      offRiverSummerRate: monthlyRates.off_river_summer_rate,
+                      offRiverWinterRate: monthlyRates.off_river_winter_rate,
+                    }) });
+                    setAdminSaveNotice("Base monthly rates saved.");
+                    await ensureReservationsLoaded({ force: true });
+                  } catch (error) { setAdminSaveNotice(error.message); }
+                }}>
+                  {[
+                    ["on_river_summer_rate", "On river · Summer"], ["on_river_winter_rate", "On river · Winter"],
+                    ["off_river_summer_rate", "Off river · Summer"], ["off_river_winter_rate", "Off river · Winter"],
+                  ].map(([key, label]) => (
+                    <label key={key}>{label} ($)<input type="number" min="0" step="0.01" required value={monthlyRates[key]}
+                      onChange={event => setMonthlyRates(current => ({ ...current, [key]: event.target.value }))} /></label>
+                  ))}
+                  <button type="submit" className="fin-button fin-primary">Save base rates</button>
+                </form>
+              </section>
+              <MonthlyElectricityCorrections request={apiRequest} onPreviewText={openMonthlyTextPreview} />
+            </div> : null}
+
+            <section className="fin-panel monthly-list-panel" hidden={!["billing", "meters"].includes(monthlyView)}>
+              <div className="fin-section-title monthly-list-title">
+                <div>
+                  <h2>{monthlyView === "meters" ? "Meter readings" : "Guest directory"}</h2>
+                  <p>{monthlyView === "meters" ? "Enter readings by site or open History to correct an earlier reading." : "Open a guest to collect payment, prepare a statement, or edit billing."}</p>
                 </div>
-              </details>
-            </div>
-            <MonthlyElectricityCorrections request={apiRequest} onPreviewText={openMonthlyTextPreview} />
-            <div className="monthly-search-toolbar">
-              <label className="monthly-search-field">
-                Find a monthly guest
-                <input
-                  type="search"
-                  value={monthlySearch}
-                  onChange={(event) => setMonthlySearch(event.target.value)}
-                  placeholder="Name, site, phone, email, or booking #"
-                  aria-describedby="monthly-search-help"
-                />
-                <span id="monthly-search-help" className="muted small-text">
-                  Search includes past and upcoming monthly stays.
-                </span>
-              </label>
-              <label className="monthly-site-filter-field">
-                Find by site
-                <select value={monthlySiteFilter} onChange={(event) => setMonthlySiteFilter(event.target.value)}>
-                  <option value="">All sites · current guests first</option>
-                  {monthlySiteOptions.map((siteNumber) => <option key={siteNumber} value={siteNumber}>Site {siteNumber}</option>)}
+                {monthlyView === "billing" ? <div className="fin-actions">
+                  <span className={`monthly-status ${terminalReader?.status === "online" ? "is-paid" : ""}`}><CreditCard aria-hidden="true" /> Terminal · {terminalReader?.status || "unavailable"}</span>
+                  <button type="button" className="fin-button" disabled={isRefreshingTerminalReader} onClick={refreshTerminalReaderStatus}>
+                    {isRefreshingTerminalReader ? "Refreshing…" : "Refresh Terminal"}
+                  </button>
+                </div> : null}
+              </div>
+              <div className="monthly-filters">
+                <label className="fin-search"><Search aria-hidden="true" /><input type="search" aria-label="Find a monthly guest or site"
+                  value={monthlySearch} onChange={event => {
+                    const value = event.target.value;
+                    updateMonthlyFilters({ search: value, ...(value.trim() && !monthlySearch.trim() ? { stay: "all" } : {}) });
+                  }} placeholder="Name, site, phone, email, or booking #" /></label>
+                <select aria-label="Filter by site" value={monthlySiteFilter} onChange={event => {
+                  const site = event.target.value;
+                  updateMonthlyFilters({ site, ...(site ? { stay: "all" } : {}) });
+                }}>
+                  <option value="">All sites</option>
+                  {monthlySiteOptions.map(siteNumber => <option key={siteNumber} value={siteNumber}>Site {siteNumber}</option>)}
                 </select>
-              </label>
-              {monthlySearchValue ? (
-                <button type="button" className="ghost-button" onClick={() => setMonthlySearch("")}>
-                  Back to current guests
-                </button>
-              ) : null}
-            </div>
-            <div className="monthly-results-heading" role="status">
-              <h3>{monthlySearchValue || monthlySiteFilter ? "Monthly guest results" : "Current guests"}</h3>
-              <span className="muted">{filteredMonthlyReservations.length} {filteredMonthlyReservations.length === 1 ? "booking" : "bookings"}</span>
-            </div>
-            {terminalReaderError ? <div className="message error" role="alert">{terminalReaderError}</div> : null}
-            {terminalPaymentError ? (
-              <div className="message error">{terminalPaymentError}</div>
-            ) : null}
-            {isMonthlyPageLoading && !hasLoadedReservations ? (
-              <p className="muted">Loading monthly guests...</p>
-            ) : filteredMonthlyReservations.length ? (
-              <div className="schedule-list monthly-reservation-list">
+                <select aria-label="Filter by stay" value={monthlyStayFilter} onChange={event => updateMonthlyFilters({ stay: event.target.value })}>
+                  <option value="current">Staying now</option><option value="all">All stays</option>
+                </select>
+                {monthlySearchValue || monthlySiteFilter || monthlyStayFilter !== "current" ? (
+                  <button type="button" className="fin-button" onClick={() => {
+                    updateMonthlyFilters({ search: "", site: "", stay: "current" });
+                  }}>Reset filters</button>
+                ) : null}
+              </div>
+              {monthlyView === "billing" && terminalReaderError ? <div className="message error" role="alert">{terminalReaderError}</div> : null}
+              {monthlyView === "billing" && terminalPaymentError ? <div className="message error" role="alert">{terminalPaymentError}</div> : null}
+              {isMonthlyPageLoading && !hasLoadedReservations ? <p className="fin-empty" role="status">Loading monthly guests…</p> : null}
+              {(hasLoadedReservations || !isMonthlyPageLoading) && !filteredMonthlyReservations.length ? <div className="fin-empty">
+                <h3>No matching monthly guests</h3><p>Try a different search or choose All stays.</p>
+              </div> : null}
+              {monthlyView === "meters" && filteredMonthlyReservations.length ? <MonthlyMetersPanel reservations={filteredMonthlyReservations}
+                today={today} values={monthlyEditValues} history={monthlyMeterHistory} historyOpen={showMonthlyMeterHistory} formatDate={formatDisplayDate}
+                request={apiRequest} onMeterEdited={applyMonthlyMeterEdit}
+                onChange={(id, field, value) => setMonthlyEditValues(current => ({ ...current, [id]: { ...current[id], [field]: value } }))}
+                onSave={addMonthlyMeterReading} onToggleHistory={toggleMonthlyMeterHistory} /> : null}
+
+              <div className="monthly-ledger monthly-guest-directory" hidden={monthlyView !== "billing" || !filteredMonthlyReservations.length}>
+                <div className="monthly-ledger-header" aria-hidden="true"><span>Guest / site</span><span>Stay status</span><span>Monthly rent</span></div>
                 {filteredMonthlyReservations.map((reservation) => {
                   const paymentLinkState = paymentLinkStates[reservation.id];
                   const currentStays = getCurrentMonthlyStays(reservation, today);
@@ -13592,258 +13604,253 @@ export default function App() {
                       terminalPayment.status
                     );
 
+                  const expanded = expandedMonthlyGuest === reservation.id;
+                  const guestName = [reservation.first_name, reservation.last_name].filter(Boolean).join(" ");
+                  const site = displayStay?.site_number;
                   return (
-                    <article
-                      key={reservation.id}
-                      className="timeline-card history-reservation-card monthly-reservation-card">
-                      <div className="result-header">
-                        <div>
-                          <div className="monthly-guest-status">
-                            <span className="monthly-site-label">Site {displayStay?.site_number || "Not set"}</span>
-                            <span className={`status-badge ${currentStays.length ? "active" : "pending"}`}>{stayStatus}</span>
+                    <article key={reservation.id} className="monthly-guest-item">
+                      <button type="button" className="monthly-ledger-row" aria-expanded={expanded} aria-controls={`monthly-guest-${reservation.id}`}
+                        onClick={() => {
+                          setExpandedMonthlyGuest(expanded ? null : reservation.id);
+                          setOpenedMonthlyGuests(current => ({ ...current, [reservation.id]: true }));
+                        }}>
+                        <span className="monthly-ledger-guest">
+                          <span className="monthly-site-tile" aria-hidden="true">{site || "—"}</span>
+                          <span><strong>{guestName}</strong><small>{site ? `Site ${site} · ` : ""}#{reservation.id}</small></span>
+                        </span>
+                        <span><span className={`monthly-status ${currentStays.length ? "is-paid" : ""}`}>{stayStatus}</span></span>
+                        <span className="monthly-ledger-amount">{reservation.monthlyRentPrice != null ? formatCurrency(reservation.monthlyRentPrice) : "—"}
+                          <KeyboardArrowDown aria-hidden="true" />
+                        </span>
+                      </button>
+                      <div id={`monthly-guest-${reservation.id}`} hidden={!expanded}>
+                      {openedMonthlyGuests[reservation.id] ? <div className="monthly-guest-detail">
+                        <div className="result-header">
+                          <p className="muted">{formatPhoneNumber(reservation.phone_number || "") || "No phone on file"}</p>
+                          <div className="fin-actions">
+                            <button type="button" className="fin-button" onClick={() => {
+                              updateMonthlyFilters({ search: `#${reservation.id}`, site: "", stay: "all" }, "meters");
+                              setMonthlyView("meters");
+                            }}><ElectricMeterOutlined aria-hidden="true" /> Meter readings</button>
+                            <CardActionMenu
+                              menuId={`monthly-${reservation.id}`}
+                              openMenuId={openCardActionMenuId}
+                              onToggle={toggleCardActionMenu}
+                              onClose={closeCardActionMenu}
+                              actions={[
+                                {
+                                  label: "View booking",
+                                  onClick: () => openScheduleReservation(reservation),
+                                },
+                                {
+                                  label: "Edit dates/site",
+                                  onClick: () => openReservationEditor(reservation.id, "dates"),
+                                },
+                                {
+                                  label: "Edit reservation",
+                                  onClick: () =>
+                                    startEditingReservation(reservation.id, "dates"),
+                                },
+                              ]}
+                            />
                           </div>
-                          <h3>
-                            {reservation.first_name} {reservation.last_name}
-                          </h3>
-                          <p className="muted">
-                            Booking #{reservation.id}
-                            {" • "}
-                            {formatPhoneNumber(reservation.phone_number || "") ||
-                              "No phone"}
-                          </p>
                         </div>
-                        <CardActionMenu
-                          menuId={`monthly-${reservation.id}`}
-                          openMenuId={openCardActionMenuId}
-                          onToggle={toggleCardActionMenu}
-                          onClose={closeCardActionMenu}
-                          actions={[
-                            {
-                              label: "View booking",
-                              onClick: () => openScheduleReservation(reservation),
-                            },
-                            {
-                              label: "Edit dates/site",
-                              onClick: () => openReservationEditor(reservation.id, "dates"),
-                            },
-                            {
-                              label: "Edit reservation",
-                              onClick: () =>
-                                startEditingReservation(reservation.id, "dates"),
-                            },
-                          ]}
-                        />
-                      </div>
-                      <div className="monthly-stay-details">
-                        <div><span>Arrival</span><strong>{formatDisplayDate(displayStay?.arrival_date)}</strong></div>
-                        <div><span>Departure</span><strong>{formatLeaveDate(displayStay?.leave_date)}</strong></div>
-                        <div><span>Monthly rate{reservation.monthlySeason ? ` (${reservation.monthlySeason})` : ''}</span><strong>{reservation.monthlyRentPrice != null ? formatCurrency(reservation.monthlyRentPrice) : "Not set"}</strong></div>
-                        {reservation.monthlyStatement?.usage != null ? <div><span>Saved electricity this month</span><strong>{reservation.monthlyStatement.usage} kWh · {formatCurrency(reservation.monthlyStatement.electricCharge)}</strong></div> : null}
-                        <div><span>Total paid on booking</span><strong>{formatCurrency(reservation.amountPaid || 0)}</strong></div>
-                      </div>
-                      <div className="monthly-card-actions">
-                        <div><span>Billing day</span><strong>{reservation.monthlyBillingDay ? `Day ${reservation.monthlyBillingDay} of each month` : "Not set"}</strong></div>
-                        <button type="button" className="ghost-button" onClick={() => setEditingMonthlyCards((current) => ({ ...current, [reservation.id]: !current[reservation.id] }))}>
-                          {editingMonthlyCards[reservation.id] ? "Cancel edit" : "Edit monthly details"}
-                        </button>
-                      </div>
-                      {editingMonthlyCards[reservation.id] ? (
-                        <div className="monthly-settings-grid">
-                          <label>Summer rent ($, May–October)<input type="number" min="0" value={monthlyEditValues[reservation.id]?.summer ?? reservation.monthlySummerRate ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], summer: event.target.value } }))} /></label>
-                          <label>Winter rent ($, November–April)<input type="number" min="0" value={monthlyEditValues[reservation.id]?.winter ?? reservation.monthlyWinterRate ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], winter: event.target.value } }))} /></label>
-                          <label>Billing date<input type="date" value={`${new Date().toISOString().slice(0, 7)}-${String(monthlyEditValues[reservation.id]?.day ?? reservation.monthlyBillingDay ?? 1).padStart(2, "0")}`} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], day: new Date(`${event.target.value}T00:00:00Z`).getUTCDate() } }))} /></label>
-                          <button type="button" className="ghost-button" onClick={() => { saveMonthlySettings(reservation); setEditingMonthlyCards((current) => ({ ...current, [reservation.id]: false })); }}>Save changes</button>
-                        </div>
-                      ) : null}
-                      <MonthlyPaymentsPanel key={`monthly-payments-${reservation.id}`} reservation={reservation} amount={chargeAmount} useCustomAmount={monthlyChargeAmounts[reservation.id] != null} today={today}
-                        request={apiRequest} onPayment={applyMonthlyRecordedPayment} onPreviewText={openMonthlyTextPreview} />
-                      <div className="monthly-meter-actions">
-                        <button type="button" className="ghost-button" onClick={() => setAddingMonthlyMeter((current) => ({ ...current, [reservation.id]: !current[reservation.id] }))}>
-                          {addingMonthlyMeter[reservation.id] ? "Cancel meter entry" : "Add new meter reading"}
-                        </button>
-                        <button type="button" className="ghost-button" onClick={() => toggleMonthlyMeterHistory(reservation)}>
-                          {showMonthlyMeterHistory[reservation.id] ? "Hide meter history" : "View meter history"}
-                        </button>
-                      </div>
-                      {addingMonthlyMeter[reservation.id] ? (
-                        <div className="monthly-settings-grid">
-                          <label>New meter reading<input type="number" min="0" value={monthlyEditValues[reservation.id]?.meter ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], meter: event.target.value } }))} /></label>
-                          <label>Reading date<input type="date" value={monthlyEditValues[reservation.id]?.meterDate ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], meterDate: event.target.value } }))} /></label>
-                          <button type="button" className="ghost-button" disabled={!monthlyEditValues[reservation.id]?.meter} onClick={() => addMonthlyMeterReading(reservation)}>Save meter reading</button>
-                        </div>
-                      ) : null}
-                      {showMonthlyMeterHistory[reservation.id] ? (
-                        <div className="monthly-meter-history">
-                          <strong>Meter history</strong>
-                          {(monthlyMeterHistory[reservation.id] || []).length ? monthlyMeterHistory[reservation.id].map((reading) => <div key={reading.id}><span>{formatDisplayDate(reading.reading_date)}</span><strong>{reading.reading}</strong><span>{reading.usage_kwh == null ? 'Baseline; no usage calculated' : `${reading.previous_reading == null ? '' : `${reading.previous_reading} → `}${reading.reading}: ${reading.usage_kwh} kWh`}</span></div>) : <p className="muted small-text">No saved meter readings.</p>}
-                        </div>
-                      ) : null}
-                      <details className="monthly-recurring-dropdown" onToggle={(event) => event.currentTarget.open && loadMonthlyCharges(reservation)}>
-                        <summary>Recurring monthly charges <strong>{formatCurrency((monthlyRecurringCharges[reservation.id] || []).reduce((total, charge) => total + Number(charge.amount || 0), 0))}</strong></summary>
-                        <div className="monthly-recurring-charges">
-                        <div className="monthly-card-actions">
-                          <button type="button" className="ghost-button" onClick={() => loadMonthlyCharges(reservation)}>Refresh charges</button>
-                        </div>
-                        {(monthlyRecurringCharges[reservation.id] || []).map((charge) => (
-                          <div className="monthly-recurring-charge-row" key={charge.id}><span>{charge.description}</span><strong>{formatCurrency(charge.amount)}</strong><button type="button" className="ghost-button danger-button" onClick={() => removeMonthlyRecurringCharge(reservation, charge.id)}>Remove</button></div>
-                        ))}
-                        <div className="monthly-settings-grid">
-                          <label>Charge note<input type="text" placeholder="Storage, propane, etc." value={monthlyChargeForms[reservation.id]?.description || ""} onChange={(event) => setMonthlyChargeForms((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], description: event.target.value } }))} /></label>
-                          <label>Amount every month ($)<input type="number" min="0" step="0.01" value={monthlyChargeForms[reservation.id]?.amount || ""} onChange={(event) => setMonthlyChargeForms((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], amount: event.target.value } }))} /></label>
-                          <button type="button" className="ghost-button" onClick={() => addMonthlyRecurringCharge(reservation)}>Add recurring charge</button>
-                        </div>
-                        </div>
-                      </details>
-                      <div className="monthly-charge-controls">
-                        <label className="payment-amount-field">
-                          Amount to charge ($)
-                          <input
-                            aria-label={`Amount to charge ${reservation.first_name} ${reservation.last_name}`}
-                            inputMode="decimal"
-                            type="number"
-                            min="0.01"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={chargeAmount}
-                            onChange={(event) =>
-                              setMonthlyChargeAmounts((current) => ({
-                                ...current,
-                                [reservation.id]: event.target.value,
-                              }))
-                            }
-                            onWheel={(event) => event.currentTarget.blur()}
-                          />
-                        </label>
-                        <p className="muted small-text monthly-charge-help">Enter rent, utilities, or another amount to collect.</p>
-                        <div className="monthly-payment-link-area">
-                          <button
-                            type="button"
-                            className="ghost-button"
-                            disabled={!Number.isFinite(Number(chargeAmount)) || Number(chargeAmount || 0) <= 0 || paymentLinkState?.isLoading}
-                            aria-busy={paymentLinkState?.isLoading || false}
-                            onClick={() => generatePaymentLink(
-                              reservation,
-                              "Monthly payment link",
-                              { customAmount: chargeAmount, description: monthlyChargeForms[reservation.id]?.description || "Monthly charges" }
-                            )}>
-                            {paymentLinkState?.isLoading ? "Creating payment link…" : "Create payment link"}
-                          </button>
-                          <div className="monthly-payment-link-feedback" aria-live="polite">
-                            {paymentLinkState?.isLoading ? (
-                              <p className="monthly-payment-link-loading" role="status"><span className="terminal-payment-spinner" aria-hidden="true" />Creating your secure payment link…</p>
-                            ) : null}
-                            {paymentLinkState?.error ? <div className="message error" role="alert">{paymentLinkState.error}</div> : null}
-                            {paymentLinkState?.link ? (
-                              <div className="monthly-payment-link-result">
-                                <label className="payment-link-inline-field">
-                                  Monthly payment link
-                                  <input aria-label={`Payment link for ${reservation.first_name} ${reservation.last_name}`} readOnly value={paymentLinkState.link.checkoutUrl} onFocus={(event) => event.target.select()} />
-                                </label>
-                                <p className="muted small-text">Cash/check in office: {formatCurrency(paymentLinkState.link.cashAmount ?? chargeAmount)} — no processing fee.<br />
-                                  Online bank: {formatCurrency(paymentLinkState.link.bankAmount)}{Number(paymentLinkState.link.bankProcessingFee) > 0 ? ` (includes ${formatCurrency(paymentLinkState.link.bankProcessingFee)} processing fee)` : ''}{!paymentLinkState.link.bankOnly ? ` · ${formatCurrency(paymentLinkState.link.cardAmount)} card` : ''}</p>
-                                <div className="button-row">
-                                  <button type="button" className="ghost-button" onClick={async () => {
-                                    try {
-                                      await navigator.clipboard.writeText(paymentLinkState.link.checkoutUrl);
-                                      setPaymentLinkStates((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], copyMessage: "Link copied.", error: "" } }));
-                                    } catch {
-                                      setPaymentLinkStates((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], error: "Could not copy automatically. Select the link above and copy it." } }));
-                                    }
-                                  }}>Copy link</button>
-                                  <a className="ghost-button" href={paymentLinkState.link.checkoutUrl} target="_blank" rel="noreferrer">Open payment link</a>
-                                </div>
-                                {paymentLinkState.copyMessage ? <p role="status">{paymentLinkState.copyMessage}</p> : null}
+                        <MonthlyPaymentsPanel key={`monthly-payments-${reservation.id}`} reservation={reservation} amount={chargeAmount} useCustomAmount={monthlyChargeAmounts[reservation.id] != null} today={today}
+                          request={apiRequest} onPayment={applyMonthlyRecordedPayment} onPreviewText={openMonthlyTextPreview} />
+                        <details>
+                          <summary>Stay and billing details</summary>
+                          <div className="monthly-stay-details">
+                            <div><span>Arrival</span><strong>{formatDisplayDate(displayStay?.arrival_date)}</strong></div>
+                            <div><span>Departure</span><strong>{formatLeaveDate(displayStay?.leave_date)}</strong></div>
+                            <div><span>Monthly rate{reservation.monthlySeason ? ` (${reservation.monthlySeason})` : ''}</span><strong>{reservation.monthlyRentPrice != null ? formatCurrency(reservation.monthlyRentPrice) : "Not set"}</strong></div>
+                            {reservation.monthlyStatement?.usage != null ? <div><span>Saved electricity this month</span><strong>{reservation.monthlyStatement.usage} kWh · {formatCurrency(reservation.monthlyStatement.electricCharge)}</strong></div> : null}
+                            <div><span>Total paid on booking</span><strong>{formatCurrency(reservation.amountPaid || 0)}</strong></div>
+                          </div>
+                          <div className="monthly-card-actions">
+                            <div><span>Billing day</span><strong>{reservation.monthlyBillingDay ? `Day ${reservation.monthlyBillingDay} of each month` : "Not set"}</strong></div>
+                            <button type="button" className="ghost-button" onClick={() => setEditingMonthlyCards((current) => ({ ...current, [reservation.id]: !current[reservation.id] }))}>
+                              {editingMonthlyCards[reservation.id] ? "Cancel edit" : "Edit monthly details"}
+                            </button>
+                          </div>
+                          {editingMonthlyCards[reservation.id] ? (
+                            <div className="monthly-settings-grid">
+                              <label>Summer rent ($, May–October)<input type="number" min="0" value={monthlyEditValues[reservation.id]?.summer ?? reservation.monthlySummerRate ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], summer: event.target.value } }))} /></label>
+                              <label>Winter rent ($, November–April)<input type="number" min="0" value={monthlyEditValues[reservation.id]?.winter ?? reservation.monthlyWinterRate ?? ""} onChange={(event) => setMonthlyEditValues((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], winter: event.target.value } }))} /></label>
+                              <label>Billing day<select value={monthlyEditValues[reservation.id]?.day ?? reservation.monthlyBillingDay ?? 1}
+                                onChange={event => setMonthlyEditValues(current => ({ ...current, [reservation.id]: { ...current[reservation.id], day: Number(event.target.value) } }))}>
+                                {Array.from({ length: 31 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
+                              </select></label>
+                              <button type="button" className="ghost-button" onClick={() => { saveMonthlySettings(reservation); setEditingMonthlyCards((current) => ({ ...current, [reservation.id]: false })); }}>Save changes</button>
+                            </div>
+                          ) : null}
+                        </details>
+                        <details className="monthly-recurring-dropdown" onToggle={(event) => event.currentTarget.open && loadMonthlyCharges(reservation)}>
+                          <summary>Recurring monthly charges <strong>{formatCurrency((monthlyRecurringCharges[reservation.id] || []).reduce((total, charge) => total + Number(charge.amount || 0), 0))}</strong></summary>
+                          <div className="monthly-recurring-charges">
+                            <div className="monthly-card-actions">
+                              <button type="button" className="ghost-button" onClick={() => loadMonthlyCharges(reservation, { force: true })}>Refresh charges</button>
+                            </div>
+                            {(monthlyRecurringCharges[reservation.id] || []).map((charge) => (
+                              <div className="monthly-recurring-charge-row" key={charge.id}><span>{charge.description}</span><strong>{formatCurrency(charge.amount)}</strong><button type="button" className="ghost-button danger-button" onClick={() => removeMonthlyRecurringCharge(reservation, charge.id)}>Remove</button></div>
+                            ))}
+                            <div className="monthly-settings-grid">
+                              <label>Charge note<input type="text" placeholder="Storage, propane, etc." value={monthlyChargeForms[reservation.id]?.description || ""} onChange={(event) => setMonthlyChargeForms((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], description: event.target.value } }))} /></label>
+                              <label>Amount every month ($)<input type="number" min="0" step="0.01" value={monthlyChargeForms[reservation.id]?.amount || ""} onChange={(event) => setMonthlyChargeForms((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], amount: event.target.value } }))} /></label>
+                              <button type="button" className="ghost-button" onClick={() => addMonthlyRecurringCharge(reservation)}>Add recurring charge</button>
+                            </div>
+                          </div>
+                        </details>
+                        <details className="monthly-card-charge">
+                          <summary>Card and online payments</summary>
+                          <div className="monthly-charge-controls">
+                            <label className="payment-amount-field">
+                              Amount to charge ($)
+                              <input
+                                aria-label={`Amount to charge ${reservation.first_name} ${reservation.last_name}`}
+                                inputMode="decimal"
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={chargeAmount}
+                                onChange={(event) =>
+                                  setMonthlyChargeAmounts((current) => ({
+                                    ...current,
+                                    [reservation.id]: event.target.value,
+                                  }))
+                                }
+                                onWheel={(event) => event.currentTarget.blur()}
+                              />
+                            </label>
+                            <p className="muted small-text monthly-charge-help">Enter rent, utilities, or another amount to collect.</p>
+                            <div className="monthly-payment-link-area">
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                disabled={!Number.isFinite(Number(chargeAmount)) || Number(chargeAmount || 0) <= 0 || paymentLinkState?.isLoading}
+                                aria-busy={paymentLinkState?.isLoading || false}
+                                onClick={() => generatePaymentLink(
+                                  reservation,
+                                  "Monthly payment link",
+                                  { customAmount: chargeAmount, description: monthlyChargeForms[reservation.id]?.description || "Monthly charges" }
+                                )}>
+                                {paymentLinkState?.isLoading ? "Creating payment link…" : "Create payment link"}
+                              </button>
+                              <div className="monthly-payment-link-feedback" aria-live="polite">
+                                {paymentLinkState?.isLoading ? (
+                                  <p className="monthly-payment-link-loading" role="status"><span className="terminal-payment-spinner" aria-hidden="true" />Creating your secure payment link…</p>
+                                ) : null}
+                                {paymentLinkState?.error ? <div className="message error" role="alert">{paymentLinkState.error}</div> : null}
+                                {paymentLinkState?.link ? (
+                                  <div className="monthly-payment-link-result">
+                                    <label className="payment-link-inline-field">
+                                      Monthly payment link
+                                      <input aria-label={`Payment link for ${reservation.first_name} ${reservation.last_name}`} readOnly value={paymentLinkState.link.checkoutUrl} onFocus={(event) => event.target.select()} />
+                                    </label>
+                                    <p className="muted small-text">Cash/check in office: {formatCurrency(paymentLinkState.link.cashAmount ?? chargeAmount)} — no processing fee.<br />
+                                      Online bank: {formatCurrency(paymentLinkState.link.bankAmount)}{Number(paymentLinkState.link.bankProcessingFee) > 0 ? ` (includes ${formatCurrency(paymentLinkState.link.bankProcessingFee)} processing fee)` : ''}{!paymentLinkState.link.bankOnly ? ` · ${formatCurrency(paymentLinkState.link.cardAmount)} card` : ''}</p>
+                                    <div className="button-row">
+                                      <button type="button" className="ghost-button" onClick={async () => {
+                                        try {
+                                          await navigator.clipboard.writeText(paymentLinkState.link.checkoutUrl);
+                                          setPaymentLinkStates((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], copyMessage: "Link copied.", error: "" } }));
+                                        } catch {
+                                          setPaymentLinkStates((current) => ({ ...current, [reservation.id]: { ...current[reservation.id], error: "Could not copy automatically. Select the link above and copy it." } }));
+                                        }
+                                      }}>Copy link</button>
+                                      <a className="ghost-button" href={paymentLinkState.link.checkoutUrl} target="_blank" rel="noreferrer">Open payment link</a>
+                                    </div>
+                                    {paymentLinkState.copyMessage ? <p role="status">{paymentLinkState.copyMessage}</p> : null}
+                                  </div>
+                                ) : null}
                               </div>
+                            </div>
+                            <RememberTerminalCard
+                              checked={terminalRememberCards[reservation.id] === true}
+                              onChange={checked => setTerminalRememberCards(current => ({ ...current, [reservation.id]: checked }))}
+                              disabled={startingTerminalReservationId === reservation.id || terminalIsBusyForReservation}
+                            />
+                            <div className="button-row monthly-charge-actions">
+                              <button
+                                type="button"
+                                className="primary-button terminal-send-button"
+                                disabled={
+                                  terminalReader?.status !== "online" ||
+                                  Number(chargeAmount || 0) <= 0 ||
+                                  startingTerminalReservationId === reservation.id ||
+                                  terminalIsBusyForReservation ||
+                                  ["in_progress", "finalizing"].includes(
+                                    terminalPayment?.status
+                                  )
+                                }
+                                onClick={() =>
+                                  startTerminalPayment(
+                                    reservation,
+                                    chargeAmount,
+                                    "card",
+                                    { customCharge: true }
+                                  )
+                                }>
+                                {startingTerminalReservationId === reservation.id
+                                  ? "Sending..."
+                                  : `Send ${formatCurrency(chargeAmount || 0)} to Terminal`}
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost-button phone-payment-button"
+                                disabled={
+                                  !terminalReader?.motoEnabled ||
+                                  terminalReader?.status !== "online" ||
+                                  Number(chargeAmount || 0) <= 0 ||
+                                  startingTerminalReservationId === reservation.id ||
+                                  terminalIsBusyForReservation ||
+                                  ["in_progress", "finalizing"].includes(
+                                    terminalPayment?.status
+                                  )
+                                }
+                                onClick={() =>
+                                  startTerminalPayment(
+                                    reservation,
+                                    chargeAmount,
+                                    "card",
+                                    { moto: true, customCharge: true }
+                                  )
+                                }>
+                                Charge by phone
+                              </button>
+                            </div>
+                            {terminalReader?.status !== "online" ? (
+                              <p className="muted small-text">Connect the office Terminal, then refresh its status above to collect payment.</p>
                             ) : null}
                           </div>
-                        </div>
-                        <RememberTerminalCard
-                          checked={terminalRememberCards[reservation.id] === true}
-                          onChange={checked => setTerminalRememberCards(current => ({ ...current, [reservation.id]: checked }))}
-                          disabled={startingTerminalReservationId === reservation.id || terminalIsBusyForReservation}
-                        />
-                        <div className="button-row monthly-charge-actions">
-                          <button
-                            type="button"
-                            className="primary-button terminal-send-button"
-                            disabled={
-                              terminalReader?.status !== "online" ||
-                              Number(chargeAmount || 0) <= 0 ||
-                              startingTerminalReservationId === reservation.id ||
-                              terminalIsBusyForReservation ||
-                              ["in_progress", "finalizing"].includes(
-                                terminalPayment?.status
-                              )
-                            }
-                            onClick={() =>
-                              startTerminalPayment(
-                                reservation,
-                                chargeAmount,
-                                "card",
-                                { customCharge: true }
-                              )
-                            }>
-                            {startingTerminalReservationId === reservation.id
-                              ? "Sending..."
-                              : `Send ${formatCurrency(chargeAmount || 0)} to Terminal`}
-                          </button>
-                          <button
-                            type="button"
-                            className="ghost-button phone-payment-button"
-                            disabled={
-                              !terminalReader?.motoEnabled ||
-                              terminalReader?.status !== "online" ||
-                              Number(chargeAmount || 0) <= 0 ||
-                              startingTerminalReservationId === reservation.id ||
-                              terminalIsBusyForReservation ||
-                              ["in_progress", "finalizing"].includes(
-                                terminalPayment?.status
-                              )
-                            }
-                            onClick={() =>
-                              startTerminalPayment(
-                                reservation,
-                                chargeAmount,
-                                "card",
-                                { moto: true, customCharge: true }
-                              )
-                            }>
-                            Charge by phone
-                          </button>
-                        </div>
-                        {terminalReader?.status !== "online" ? (
-                          <p className="muted small-text">Connect the office Terminal, then refresh its status above to collect payment.</p>
+                          <SavedPaymentMethodsPanel key={`monthly-saved-${reservation.id}`} reservation={reservation} request={apiRequest} amount={chargeAmount} onPayment={refreshReservationAndSiteData} />
+                        </details>
+                        {terminalPayment?.reservationId === reservation.id ? (
+                          <TerminalPaymentPanel
+                            reader={terminalReader}
+                            readerError={terminalReaderError}
+                            onRefreshReader={refreshTerminalReaderStatus}
+                            isRefreshingReader={isRefreshingTerminalReader}
+                            payment={terminalPayment}
+                            reservationId={reservation.id}
+                            errorMessage={terminalPaymentError}
+                            onRetry={retryTerminalPayment}
+                            onCancel={cancelTerminalPayment}
+                            onCancelAll={cancelAllTerminalPayments}
+                            isCancelingAll={isCancelingAllTerminalPayments}
+                          />
                         ) : null}
+                      </div> : null}
                       </div>
-                      <SavedPaymentMethodsPanel key={`monthly-saved-${reservation.id}`} reservation={reservation} request={apiRequest} amount={chargeAmount} onPayment={refreshReservationAndSiteData} />
-                      {terminalPayment?.reservationId === reservation.id ? (
-                        <TerminalPaymentPanel
-                          reader={terminalReader}
-                          readerError={terminalReaderError}
-                          onRefreshReader={refreshTerminalReaderStatus}
-                          isRefreshingReader={isRefreshingTerminalReader}
-                          payment={terminalPayment}
-                          reservationId={reservation.id}
-                          errorMessage={terminalPaymentError}
-                          onRetry={retryTerminalPayment}
-                          onCancel={cancelTerminalPayment}
-                          onCancelAll={cancelAllTerminalPayments}
-                          isCancelingAll={isCancelingAllTerminalPayments}
-                        />
-                      ) : null}
                     </article>
                   );
                 })}
               </div>
-            ) : (
-              <div className="monthly-empty-state">
-                <h3>{monthlySearchValue ? "No matching monthly guests" : "No monthly guests staying today"}</h3>
-                <p className="muted">{monthlySearchValue
-                  ? "Try another name, site, phone number, email, or booking number."
-                  : "Search above to find a past or upcoming monthly guest."}</p>
-              </div>
-            )}
-          </Paper>
+              {monthlyView === "billing" && Object.keys(monthlyChargeAmounts).length ? <div className="monthly-list-note">
+                <button type="button" className="fin-text-button" onClick={() => setMonthlyChargeAmounts({})}>Reset custom charge amounts</button>
+              </div> : null}
+            </section>
+          </MonthlyWorkspace>
         ) : null}
 
         {activePage === "bookkeeping" ? <Suspense fallback={<Paper className="card" role="status" elevation={0}>Loading bookkeeping workspace…</Paper>}><BookkeepingPage apiRequest={apiRequest} /></Suspense> : null}

@@ -9,11 +9,11 @@ function restorePayment(id) {
   catch { return null; }
 }
 
-export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmount = false, today, request, onPayment, onPreviewText }) {
+export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmount = false, today, request, onPayment, onPreviewText, initialMonth }) {
   const [pending, setPending] = useState(() => restorePayment(reservation.id));
   const [open, setOpen] = useState(() => Boolean(restorePayment(reservation.id)));
   const [form, setForm] = useState(() => restorePayment(reservation.id) || {
-    amount, tenderType: "cash", checkNumber: "", paymentDate: today, paymentMonth: today.slice(0, 7), note: ""
+    amount, tenderType: "cash", checkNumber: "", paymentDate: today, paymentMonth: initialMonth || today.slice(0, 7), note: ""
   });
   const [busy, setBusy] = useState(false);
   const [textBusy, setTextBusy] = useState(false);
@@ -87,13 +87,7 @@ export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmo
           onClick={() => { if (!open && !pending) setForm(current => ({ ...current, amount, paymentDate: today })); setOpen(value => !value); }}>
           {open ? "Close payment form" : "Record cash or check"}
         </button>
-        <button type="button" className="ghost-button" disabled={textBusy || busy || !reservation.phone_number} onClick={() => previewText()}>
-          {textBusy ? "Preparing text…" : "Send text…"}
-        </button>
       </div>
-      <p className="muted small-text">Review the message before pressing Send. Payment and meter entries are saved separately.</p>
-      <label>Electricity month for text<input type="month" value={statementMonth} onChange={event => setStatementMonth(event.target.value)} /></label>
-      <p className="muted small-text">The text includes rent for the following month and electricity for the selected month.</p>
     </div>
     {error ? <p className="message error" role="alert">{error}</p> : null}
     {notice ? <div className="message success" role="status">{notice}</div> : null}
@@ -110,6 +104,17 @@ export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmo
       {pending && !busy ? <p className="muted small-text">Retry this same payment to confirm whether it was saved before recording another one.</p> : null}
       <button type="submit" className="primary-button" disabled={busy}>{busy ? "Saving payment…" : pending ? "Retry saving this payment" : `Record ${money(form.amount)} ${form.tenderType} payment`}</button>
     </form> : null}
+    <details className="monthly-payment-history monthly-statement-text">
+      <summary>Text a monthly statement</summary>
+      <div className="monthly-statement-controls">
+        <label>Electricity month<input type="month" value={statementMonth} onChange={event => setStatementMonth(event.target.value)} /></label>
+        <button type="button" className="ghost-button" disabled={textBusy || busy || !reservation.phone_number || !statementMonth} onClick={() => previewText()}>
+          {textBusy ? "Preparing text…" : "Preview statement text"}
+        </button>
+      </div>
+      <p className="muted small-text">The statement includes electricity for the selected month and rent for the following month.</p>
+      {!reservation.phone_number ? <p className="muted small-text">Add a phone number to this guest’s booking first.</p> : null}
+    </details>
     <details className="monthly-payment-history" onToggle={event => setHistoryOpen(event.currentTarget.open)}>
       <summary>Payment history ({reservation.paymentEvents?.length || 0})</summary>
       <button type="button" className="ghost-button" disabled={historyLoading} onClick={() => setRefresh(value => value + 1)}>Refresh payments</button>
