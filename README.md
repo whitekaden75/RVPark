@@ -387,15 +387,21 @@ Confirmed same-day reservations created at or after **5:00 PM America/Los_Angele
 
 Automatic and manual late-arrival texts share one durable claim per reservation/arrival date. Messages already accepted or with uncertain delivery are never blindly resent. Explicit provider throttling can retry after five minutes, up to three attempts. Other failed sends need staff attention in **Messages → Late arrival texts**. A failed SMS does not roll back a saved reservation. The database migration was verified using a temporary local PostgreSQL database and fake provider responses; no real test texts were sent.
 
+## Booking payment collection
+
+Open a booking’s **Manage payments → Collect a payment**. Enter the exact payment amount once and select **Payment link**, **Cash**, **Check**, **Terminal**, or **Phone**. Payment links offer both bank and card at that entered amount. The generated link appears beside **Copy link**, **Text link**, and **Open link**; **Text link** opens an editable draft and does not send it. Cash/check record money already received, and checks require a check number. Terminal and phone send the entered amount to the reader; phone requires MOTO. Amounts may exceed the calculated balance, including on a booking with a zero balance, without first replacing booking pricing.
+
+Monthly billing links and statement drafts explicitly request bank-only checkout and retain their existing ACH fee disclosure. Booking links allow card payments even for monthly/yearly accounts or stays of 28 nights or longer. Previously signed bank-only links remain bank-only. Deploy both client and server; no new database migration is required.
+
 ## Reservation balance correction
 
 ### Manual reservation charges
 
 Apply `sql/2026-11-04_manual_reservation_charges.sql` before deploying this feature. It adds a nullable JSONB ledger to reservations without recording payments. Deploy both server and client.
 
-Open a reservation’s **Manage payments → Manual charges**. Enter a description and the exact amount the guest should owe, then choose **Replace balance with $…**. Quantity defaults to one for a total amount; use a quantity and rate to calculate multiple nights (for example, six nights for two three-night visits). Every new manual amount replaces the entire unpaid balance, including earlier manual entries. It never adds the old automatic balance. Earlier entries remain in history as **Replaced**, and previously collected payments remain unchanged. Later payments reduce the replacement balance. Manual amounts are exact for every payment method, with no automatic discounts, free nights, or card markup.
+Open a reservation’s **Manage payments → Change the balance or review manual charges**. Enter a description and the exact amount the guest should owe, then choose **Replace balance with $…**. Quantity defaults to one for a total amount; use a quantity and rate to calculate multiple nights (for example, six nights for two three-night visits). Every new manual amount replaces the entire unpaid balance, including earlier manual entries. It never adds the old automatic balance. Earlier entries remain in history as **Replaced**, and previously collected payments remain unchanged. Later payments reduce the replacement balance. Manual amounts are exact for every payment method, with no automatic discounts, free nights, or card markup.
 
-Existing entries from the original additive form now replace automatic pricing too, preserving the payment baseline captured when they were entered. Save the balance before collecting money using terminal, remembered card, cash/check, or payment-link controls. Full unpaid-balance links track the current replacement balance. Fixed-amount links are capped at the balance when generated. Payments are recorded for the reservation as a whole.
+Existing entries from the original additive form now replace automatic pricing too, preserving the payment baseline captured when they were entered. Use this section only when changing the balance itself. Collecting an entered amount in the payment form does not require a balance replacement. Full unpaid-balance links track the current replacement balance. Links from individual manual entries are capped at the balance when generated. Payments are recorded for the reservation as a whole.
 
 **Void charge** removes its amount while preserving its history and does not refund payments. Void the active charge and select **Restore automatic pricing** to return to automatic calculations. Pricing changes invalidate an earlier balance waiver. Retries use the same durable request ID under a reservation lock so a lost response cannot replace the balance a second time. Manual entries do not count as collected income in bookkeeping.
 

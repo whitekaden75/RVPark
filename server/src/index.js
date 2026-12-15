@@ -26,7 +26,7 @@ import { createSavedPaymentMethods, storageConsentVersion, storageConsentText } 
 import { createTerminalCardStorage } from "./terminal-card-storage.js";
 import { registerBookkeepingRoutes } from "./bookkeeping.js";
 import { registerFinanceRoutes } from "./bookkeeping-finance.js";
-import { registerLodgingRoutes, isMonthlyAccount } from "./bookkeeping-lodging.js";
+import { registerLodgingRoutes } from "./bookkeeping-lodging.js";
 import { registerHistoricalDailyPaymentRoutes } from "./historical-daily-payments.js";
 import { applyBookedPricing, createBookingPricingQuote, loadBookedPricing } from "./booking-pricing.js";
 import {
@@ -6667,7 +6667,7 @@ app.get("/api/guest/payment-links/:token", async (req, res) => {
     }
 
     const { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount } = getRemainingBalancePaymentAmounts(reservation);
-    const bankOnly = link.bankOnly === true || isMonthlyAccount(reservation, reservation.siteStays);
+    const bankOnly = link.bankOnly === true;
     const { cashAmount, bankProcessingFee, bankAmount, cardAmount } = paymentLinkAmounts({ ...link, bankOnly }, { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount });
 
     return res.json({
@@ -6741,7 +6741,7 @@ app.post("/api/guest/payment-links/:token/checkouts", async (req, res) => {
     }
 
     const { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount } = getRemainingBalancePaymentAmounts(reservation);
-    const bankOnly = link.bankOnly === true || isMonthlyAccount(reservation, reservation.siteStays);
+    const bankOnly = link.bankOnly === true;
     if (bankOnly && paymentMethod !== 'us_bank_account') {
       return res.status(400).json({ message: 'Monthly rent links accept online bank payments only. Cash and check are accepted in our office with no processing fee.' });
     }
@@ -8770,9 +8770,17 @@ app.post("/api/reservations/:id/payment-links", async (req, res) => {
 
     const requestedAmount = Number(req.body?.customAmount);
     const requestedCardAmount = Number(req.body?.customCardAmount);
+    for (const field of ["customAmount", "customCardAmount"]) {
+      if (req.body?.[field] !== undefined && req.body?.[field] !== null &&
+          (!Number.isFinite(Number(req.body[field])) || Number(req.body[field]) <= 0 || !toAmountCents(req.body[field]))) {
+        return res.status(400).json({ message: "Enter a payment amount greater than zero." });
+      }
+    }
     const { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount } = getRemainingBalancePaymentAmounts(reservation);
     const cashAmount = Number.isFinite(requestedAmount) && requestedAmount > 0 ? roundCurrency(requestedAmount) : remainingBankAmount;
-    const bankOnly = isMonthlyAccount(reservation, reservation.siteStays);
+    // The monthly billing action creates bank-only links. Booking links retain
+    // card payments even when the booking also qualifies as a monthly account.
+    const bankOnly = req.body?.paymentPurpose === "monthly";
     const cardAmount = bankOnly ? null : Number.isFinite(requestedCardAmount) && requestedCardAmount > 0
       ? roundCurrency(requestedCardAmount)
       : (Number.isFinite(requestedAmount) && requestedAmount > 0 ? getCardPrice(cashAmount) : remainingCardAmount);
@@ -9030,17 +9038,8 @@ app.post("/api/reservations/:id/record-payment", async (req, res) => {
       return res.status(400).json({ message: "Canceled reservations cannot be updated." });
     }
 
-    const selectedRemainingBalance = paymentPriceType === "bank"
-      ? reservation.bankRemainingBalance
-      : reservation.cardRemainingBalance;
-
-    if (
-      selectedRemainingBalance !== null &&
-      selectedRemainingBalance !== undefined &&
-      paymentAmount > Number(selectedRemainingBalance)
-    ) {
-      return res.status(400).json({ message: "Office payment cannot exceed the amount due for unpaid nights." });
-    }
+    // Record the actual amount received, including payments above the calculated
+    // balance. Collecting money does not require replacing reservation pricing.
 
     const client = await pool.connect();
 

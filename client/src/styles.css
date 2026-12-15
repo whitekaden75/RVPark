@@ -8758,3 +8758,62 @@ select option {
   font-size: 0.875rem;
   line-height: 1.5;
 }
+.booking-payment-form > form {
+  display: grid;
+  gap: 16px;
+}
+
+.booking-payment-form .payment-amount-field {
+  max-width: 320px;
+}
+
+.booking-payment-methods {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.booking-payment-methods legend {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.booking-payment-methods > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.booking-payment-methods label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid #b9c9be;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.booking-payment-methods label.selected {
+  background: #e6f1e9;
+  border-color: #315f43;
+}
+
+.booking-payment-methods input[type="radio"] {
+  width: auto;
+  margin: 0;
+  accent-color: #315f43;
+}
+
+.booking-payment-form > .terminal-status-panel,
+.booking-payment-form > .generated-payment-link-card,
+.booking-saved-methods {
+  margin-top: 16px;
+}
+
+.booking-saved-methods > summary,
+.payment-history-card > summary {
+  cursor: pointer;
+  font-weight: 600;
+}

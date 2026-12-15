@@ -14,6 +14,7 @@ test('corrected November drafts use the repaired quote and a fresh payment link 
       calls.push(path);
       if (!options) return { rent: 600, season: 'winter', total: 712.37, usage: 661, electricCharge: 112.37 };
       assert.equal(JSON.parse(options.body).customAmount, '712.37');
+      assert.equal(JSON.parse(options.body).paymentPurpose, 'monthly');
       return { paymentUrl: 'https://park.example/?pay=fresh', cashAmount: 712.37, bankAmount: 717.37, bankProcessingFee: 5 };
     } });
   assert.match(draft.body, /corrected rent statement for December 2026/);
@@ -57,6 +58,7 @@ test("monthly statement buttons prepare a draft and link without ever calling th
       return options ? { paymentUrl: "https://park.example/?pay=token", cashAmount: '845.00', bankAmount: '850.00', bankProcessingFee: '5.00' } : structuredClone(statement); } });
   assert.equal(calls.length, 2); assert.equal(calls[0][0], '/reservations/42/monthly-statement?month=2026-11&rentMonth=2026-12');
   assert.equal(calls[1][0], "/reservations/42/payment-links");
+  assert.equal(calls[1][1].paymentPurpose, "monthly");
   assert.equal(calls[1][1].customAmount, "845.00");
   assert.equal(draft.to, "5415550101"); assert.match(draft.body, /November 2026/); assert.match(draft.body, /\$845\.00/);
   assert.match(draft.body, /Hi Guest, your rent for December 2026 is ready/);

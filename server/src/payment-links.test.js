@@ -5,7 +5,6 @@ import { randomBytes } from "node:crypto";
 import vm from "node:vm";
 import { getCardPrice, roundCurrency } from "./reservation-pricing.js";
 import { bankFeePolicy, bankPaymentAmounts, paymentLinkAmounts, officePaymentNotice } from './bank-processing-fees.js';
-import { isMonthlyAccount } from './bookkeeping-lodging.js';
 
 const source = readFileSync(new URL("./index.js", import.meta.url), "utf8");
 
@@ -23,7 +22,7 @@ function routesFor(link, balances = { bankAmount: 0, cardAmount: 0 }, reservatio
     fetchReservationDetails: async () => reservation,
     getRemainingBalancePaymentAmounts: () => balances,
     hasPaymentDueForReservation: () => balances.bankAmount > 0,
-    getCardPrice, paymentLinkAmounts, isMonthlyAccount, officePaymentNotice, toAmountCents: amount => Math.round(Number(amount) * 100),
+    getCardPrice, paymentLinkAmounts, officePaymentNotice, toAmountCents: amount => Math.round(Number(amount) * 100),
     allowedClientOrigins: ["https://park.example"],
     pool: { query: async (_sql, values) => { if (values) records.push(values); } },
     stripe: { checkout: { sessions: { create: async options => {
@@ -105,40 +104,74 @@ test('monthly bank-only ACH quotes itemize the fee and require acceptance before
   assert.equal(sessions.length,1); assert.equal(records.length,1);
 });
 
-test('new monthly links sign a bank-only fee policy and return the same cash/fee/total shown to guests', async () => {
+function linkGenerator(reservationOverrides = {}) {
   const start = source.indexOf('app.post("/api/reservations/:id/payment-links",');
   const end = source.indexOf('\napp.post("/api/reservations/:id/payment-intents",', start);
-  for (const monthly of [true,false]) {
-    let handler, tokenArgs;
-    vm.runInNewContext(source.slice(start,end), {
-      app: { post: (_,fn) => { handler=fn; } }, ensureStripeConfigured: () => true, guestAuthSecret: 'test',
-      allowedClientOrigins: ['https://park.example'], syncOpenStripePayments: async () => {},
-      fetchReservationDetails: async () => ({ id:42,status:'active',billing_mode:monthly ? 'monthly' : 'standard',siteStays:[] }),
-      getRemainingBalancePaymentAmounts: () => ({bankAmount:0,cardAmount:0}),
-      roundCurrency,getCardPrice,isMonthlyAccount,bankFeePolicy: () => bankFeePolicy({}),bankPaymentAmounts,officePaymentNotice,
-      toAmountCents: amount => Math.round(Number(amount)*100),
-      pool: {query: async () => ({rows:[]})}, createGuestPaymentLinkToken: (...args) => {tokenArgs=args;return 'signed';}
-    });
+  let handler, tokenArgs;
+  vm.runInNewContext(source.slice(start,end), {
+    app: { post: (_,fn) => { handler=fn; } }, ensureStripeConfigured: () => true, guestAuthSecret: 'test',
+    allowedClientOrigins: ['https://park.example'], syncOpenStripePayments: async () => {},
+    fetchReservationDetails: async () => ({ id:42,status:'active',siteStays:[], ...reservationOverrides }),
+    getRemainingBalancePaymentAmounts: () => ({bankAmount:25,cardAmount:25.99}),
+    roundCurrency,getCardPrice,bankFeePolicy: () => bankFeePolicy({}),bankPaymentAmounts,officePaymentNotice,
+    toAmountCents: amount => Math.round(Number(amount)*100),
+    pool: {query: async () => ({rows:[]})}, createGuestPaymentLinkToken: (...args) => {tokenArgs=args;return 'signed';}
+  });
+  return async body => {
     const res = { code:200,status(code){this.code=code;return this;},json(body){this.body=body;return this;} };
-    await handler({ params:{id:42},body:{baseUrl:'https://park.example',customAmount:'725.94',description:'December rent'} },res);
-    assert.equal(res.code,200,res.body?.message); assert.equal(res.body.cashAmount,'725.94');
-    assert.equal(res.body.bankAmount,monthly ? '730.94' : '725.94');
-    assert.equal(res.body.bankProcessingFee,monthly ? '5.00' : '0.00');
-    assert.equal(res.body.bankOnly,monthly);
-    assert.equal(res.body.cardAmount,monthly ? null : '747.99');
-    assert.equal(tokenArgs[1],725.94);
-    assert.equal(tokenArgs[4]?.version,monthly ? 'ach-processing-v1' : undefined);
-    assert.equal(tokenArgs[5],monthly);
+    await handler({ params:{id:42},body:{baseUrl:'https://park.example',customAmount:'725.94',description:'Payment',...body} },res);
+    return {res,tokenArgs};
+  };
+}
+
+test('only the monthly billing action creates bank-only links, independent of booking classification', async () => {
+  for (const fields of [{billing_mode:'standard'}, {billing_mode:'monthly'}, {reservation_term:'yearly'},
+    {monthly_classification:true}, {siteStays:[{numberOfNights:30}]}]) {
+    for (const paymentPurpose of ['monthly','booking',undefined]) {
+      const monthly = paymentPurpose === 'monthly';
+      const {res,tokenArgs} = await linkGenerator(fields)({paymentPurpose});
+      assert.equal(res.code,200,res.body?.message); assert.equal(res.body.cashAmount,'725.94');
+      assert.equal(res.body.bankAmount,monthly ? '730.94' : '725.94');
+      assert.equal(res.body.bankProcessingFee,monthly ? '5.00' : '0.00');
+      assert.equal(res.body.bankOnly,monthly);
+      assert.equal(res.body.cardAmount,monthly ? null : '747.99');
+      assert.equal(tokenArgs[1],725.94);
+      assert.equal(tokenArgs[4]?.version,monthly ? 'ach-processing-v1' : undefined);
+      assert.equal(tokenArgs[5],monthly);
+    }
   }
 });
 
-test('previously issued rent links also reject card checkout when the booking is a monthly account', async () => {
-  for (const fields of [{billing_mode:'monthly'},{reservation_term:'yearly'},{monthly_classification:true}]) {
-    const { call,sessions } = routesFor({reservationId:42,customAmount:725.94,customCardAmount:747.99},undefined,fields);
-    const page = await call('get');
-    assert.equal(page.bankOnly,true); assert.equal(page.cardAmount,null); assert.equal(page.bankAmount,725.94);
-    await call('post','card',{},400); assert.equal(sessions.length,0);
-    await call('post','bank');
-    assert.deepEqual(Array.from(sessions[0].payment_method_types),['us_bank_account']);
+test('booking links collect the exact entered amount above the balance for bank and card', async () => {
+  const {res,tokenArgs} = await linkGenerator({billing_mode:'monthly'})({paymentPurpose:'booking',customAmount:'349.00',customCardAmount:'349.00'});
+  assert.equal(res.code,200,res.body?.message);
+  assert.equal(res.body.bankAmount,'349.00'); assert.equal(res.body.cardAmount,'349.00');
+  assert.equal(res.body.bankProcessingFee,'0.00'); assert.equal(tokenArgs[3],349);
+  const {call,sessions} = routesFor({reservationId:42,customAmount:349,customCardAmount:349},{bankAmount:0,cardAmount:0},{billing_mode:'monthly'});
+  assert.equal((await call('get')).paymentComplete,false);
+  for (const method of ['bank','card']) {
+    await call('post',method);
+    assert.equal(sessions.at(-1).line_items[0].price_data.unit_amount,34900);
+  }
+});
+
+test('invalid custom amounts cannot silently fall back to a reservation balance', async () => {
+  for (const field of ['customAmount','customCardAmount']) for (const amount of [0,'',-1,'invalid',Infinity,0.001]) {
+    const {res,tokenArgs} = await linkGenerator()({[field]:amount});
+    assert.equal(res.code,400); assert.equal(tokenArgs,undefined);
+  }
+});
+
+test('booking links allow card checkout for monthly and yearly accounts while signed monthly restrictions persist', async () => {
+  for (const fields of [{billing_mode:'monthly'},{reservation_term:'yearly'},{monthly_classification:true}, {siteStays:[{numberOfNights:30}]}]) {
+    for (const bankOnly of [false,true]) {
+      const { call,sessions } = routesFor({reservationId:42,customAmount:725.94,customCardAmount:747.99,bankOnly},undefined,fields);
+      const page = await call('get');
+      assert.equal(page.bankOnly,bankOnly); assert.equal(page.cardAmount,bankOnly ? null : 747.99);
+      await call('post','card',{},bankOnly ? 400 : 200);
+      assert.equal(sessions.length,bankOnly ? 0 : 1);
+      await call('post','bank');
+      assert.deepEqual(Array.from(sessions.at(-1).payment_method_types),['us_bank_account']);
+    }
   }
 });

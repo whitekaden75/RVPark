@@ -75,7 +75,7 @@ export async function prepareMonthlyPaymentText({ reservation, amount, useCustom
     const requestedAmount = Number(useCustomAmount ? amount : statement.total);
     if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) throw new Error("Enter the monthly payment amount before preparing a text.");
     const link = await request(`/reservations/${reservation.id}/payment-links`, {
-      method: "POST", body: JSON.stringify({ customAmount: requestedAmount.toFixed(2),
+      method: "POST", body: JSON.stringify({ customAmount: requestedAmount.toFixed(2), paymentPurpose: "monthly",
         description: `Rent for ${monthLabel(rentMonth)} and electricity for ${monthLabel(paymentMonth)}`, baseUrl })
     });
     if (!link?.paymentUrl) throw new Error("The payment link could not be prepared. Please try again.");

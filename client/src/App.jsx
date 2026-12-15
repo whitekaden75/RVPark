@@ -42,6 +42,7 @@ import ParkBroadcast from "./ParkBroadcast.jsx";
 import AdminOverview from "./AdminOverview.jsx";
 import ReservationTools from "./ReservationTools.jsx";
 import ManualCharges from "./ManualCharges.jsx";
+import BookingPaymentForm from "./BookingPaymentForm.jsx";
 import { PaymentMethodSetupPage, SavedPaymentMethodsPanel, SavePaymentConsent, RememberTerminalCard } from "./SavedPaymentMethods.jsx";
 import { adminPrimaryPages, adminPageGroups, adminPages, getSiteOptions, updateStayField, isMonthlyGuest, normalizeAdminPage } from "./admin-ui.js";
 const BookkeepingPage = lazy(() => import("./BookkeepingPage.jsx"));
@@ -6492,9 +6493,6 @@ export default function App() {
   const [reservationCheckNumber, setReservationCheckNumber] = useState("");
   const [activeSchedulePaymentAmount, setActiveSchedulePaymentAmount] =
     useState("");
-  const [activeScheduleCashCheckPaymentAmount, setActiveScheduleCashCheckPaymentAmount] =
-    useState("");
-  const [activeScheduleCheckNumber, setActiveScheduleCheckNumber] = useState("");
   const [monthlyChargeAmounts, setMonthlyChargeAmounts] = useState({});
   const [monthlyEditValues, setMonthlyEditValues] = useState({});
   const [editingMonthlyCards, setEditingMonthlyCards] = useState({});
@@ -6520,7 +6518,6 @@ export default function App() {
   const [paymentLinkErrorMessage, setPaymentLinkErrorMessage] = useState("");
   const [paymentLinkSuccessMessage, setPaymentLinkSuccessMessage] =
     useState("");
-  const [paymentLinkNights, setPaymentLinkNights] = useState("full");
   const [terminalRememberCards, setTerminalRememberCards] = useState({});
   const [reservationCardPayment, setReservationCardPayment] = useState(null);
   const [scheduleCardPayment, setScheduleCardPayment] = useState(null);
@@ -7095,24 +7092,12 @@ export default function App() {
       setSchedulePaymentForm(createSchedulePaymentForm());
       setSchedulePaymentErrorMessage("");
       setSchedulePaymentSuccessMessage("");
-      setActiveScheduleCashCheckPaymentAmount("");
-      setActiveScheduleCheckNumber("");
       return;
     }
 
     setSchedulePaymentForm(
       createSchedulePaymentForm(activeScheduleReservation)
     );
-    const cashCheckBalance =
-      activeScheduleReservation.bankRemainingBalance ??
-      activeScheduleReservation.remainingBalance;
-    setActiveScheduleCashCheckPaymentAmount(
-      Number(cashCheckBalance || 0) > 0
-        ? Number(cashCheckBalance).toFixed(2)
-        : ""
-    );
-    setActiveScheduleCheckNumber("");
-    setPaymentLinkNights("full");
     setIsEditingSchedulePricingCategory(false);
     setSchedulePaymentErrorMessage("");
     setSchedulePaymentSuccessMessage("");
@@ -9365,6 +9350,7 @@ export default function App() {
     const reservationId = reservation?.id;
     if (pendingPaymentLinks.current.has(reservationId)) return null;
     pendingPaymentLinks.current.add(reservationId);
+    setGeneratedPaymentLink(null);
     setPaymentLinkStates((current) => ({
       ...current, [reservationId]: { isLoading: true, error: "", link: null },
     }));
@@ -9390,6 +9376,7 @@ export default function App() {
             customAmount: options.customAmount,
             customCardAmount: options.customCardAmount,
             description: options.description,
+            paymentPurpose: options.paymentPurpose || "booking",
           }),
         }
       );
@@ -9425,43 +9412,6 @@ export default function App() {
     }
   }
 
-  function getPaymentLinkAmountsForNights(reservation, nights) {
-    if (nights === 'full') return {
-      bankAmount: Number(reservation?.bankRemainingBalance ?? reservation?.remainingBalance ?? 0).toFixed(2),
-      cardAmount: Number(reservation?.cardRemainingBalance ?? reservation?.remainingBalance ?? 0).toFixed(2),
-    };
-    const numberOfNights = Math.max(1, Number(nights) || 1);
-    const useDiscountPrice = Boolean(reservation?.requestedDiscounts?.length);
-    const bankPrices = useDiscountPrice
-      ? reservation?.totals?.discountNightlyPrices?.length
-        ? reservation.totals.discountNightlyPrices
-        : reservation?.totals?.normalNightlyPrices
-      : reservation?.totals?.normalNightlyPrices?.length
-        ? reservation.totals.normalNightlyPrices
-        : reservation?.totals?.discountNightlyPrices;
-    const cardPrices = useDiscountPrice
-      ? reservation?.totals?.discountCardNightlyPrices?.length
-        ? reservation.totals.discountCardNightlyPrices
-        : reservation?.totals?.normalCardNightlyPrices
-      : reservation?.totals?.normalCardNightlyPrices?.length
-        ? reservation.totals.normalCardNightlyPrices
-        : reservation?.totals?.discountCardNightlyPrices;
-    const startIndex = Math.max(0, Number(reservation?.paidChargeableNights || 0));
-    const partialCredit = Number(reservation?.partialPaymentCredit || 0);
-    const sumPrices = (prices) => Array.isArray(prices) && prices.length
-      ? Math.max(prices.slice(startIndex, startIndex + numberOfNights).reduce((sum, price) => sum + Number(price || 0), 0) - partialCredit, 0)
-      : null;
-    const remainingBank = Number(reservation?.bankRemainingBalance ?? reservation?.remainingBalance ?? 0);
-    const remainingCard = Number(reservation?.cardRemainingBalance ?? reservation?.remainingBalance ?? 0);
-    const bankAmount = Math.min(sumPrices(bankPrices) ?? (remainingBank / Math.max(1, Number(reservation?.unpaidStayNights || 1))) * numberOfNights, remainingBank);
-    const option = reservation?.cardPaymentOptions?.find((item) => Number(item.nights) === numberOfNights);
-    const cardAmount = Math.min(option?.amount ?? sumPrices(cardPrices) ?? (remainingCard / Math.max(1, Number(reservation?.unpaidStayNights || 1))) * numberOfNights, remainingCard);
-    return {
-      bankAmount: Math.max(0, bankAmount).toFixed(2),
-      cardAmount: Math.max(0, cardAmount).toFixed(2),
-    };
-  }
-
   function openPaymentLinkTextMessage(reservation) {
     if (
       generatedPaymentLink?.reservationId !== reservation?.id ||
@@ -9487,7 +9437,7 @@ export default function App() {
       "",
       generatedPaymentLink.bankOnly
         ? `Pay your monthly rent/utilities securely by bank account. Online bank total: ${formatCurrency(generatedPaymentLink.bankAmount)}${Number(generatedPaymentLink.bankProcessingFee) > 0 ? `, including a ${formatCurrency(generatedPaymentLink.bankProcessingFee)} bank processing fee` : ''}. Cash and check are accepted in our office with no processing fee.`
-        : "You can securely pay for the unpaid nights using the link below. Choose either bank account or credit card payment:",
+        : "You can securely pay using the link below. Choose either bank account or credit card payment:",
       generatedPaymentLink.checkoutUrl,
       "",
       "Questions? Call (541) 295-1269.",
@@ -9495,6 +9445,7 @@ export default function App() {
     ].join("\n");
 
     setTextMessageForm({ to: formatPhoneNumber(phoneNumber), body: message });
+    setActiveScheduleReservation(null);
     setIsNewMessageOpen(true);
     setActivePage("messages");
     setPaymentLinkSuccessMessage("Opened a text draft with the payment link.");
@@ -9908,14 +9859,8 @@ export default function App() {
       setReservationCashCheckPaymentAmount(
         remainingBankDeposit > 0 ? remainingBankDeposit.toFixed(2) : ""
       );
-      setActiveScheduleCashCheckPaymentAmount(
-        Number(updatedReservation.bankRemainingBalance || 0) > 0
-          ? Number(updatedReservation.bankRemainingBalance).toFixed(2)
-          : ""
-      );
       if (tenderType === "check") {
         setReservationCheckNumber("");
-        setActiveScheduleCheckNumber("");
       }
       setSuccessMessage(
         `Recorded ${tenderType} payment for reservation #${updatedReservation.id}.`
@@ -13732,7 +13677,7 @@ export default function App() {
                                 onClick={() => generatePaymentLink(
                                   reservation,
                                   "Monthly payment link",
-                                  { customAmount: chargeAmount, description: monthlyChargeForms[reservation.id]?.description || "Monthly charges" }
+                                  { customAmount: chargeAmount, description: monthlyChargeForms[reservation.id]?.description || "Monthly charges", paymentPurpose: "monthly" }
                                 )}>
                                 {paymentLinkState?.isLoading ? "Creating payment link…" : "Create payment link"}
                               </button>
@@ -14874,8 +14819,8 @@ export default function App() {
                 ))}
               </ol>
               {activeScheduleReservation.paymentEvents?.length ? (
-                <div className="timeline-card payment-history-card">
-                  <h3>Payment history</h3>
+                <details className="timeline-card payment-history-card">
+                  <summary>Payment history · {activeScheduleReservation.paymentEvents.length} payments</summary>
                   <ul className="timeline-list">
                     {activeScheduleReservation.paymentEvents.map(
                       (paymentEvent) => (
@@ -14903,7 +14848,7 @@ export default function App() {
                       )
                     )}
                   </ul>
-                </div>
+                </details>
               ) : null}
               <div className="payment-panel payment-center">
                 <div className="payment-center-heading">
@@ -14911,8 +14856,7 @@ export default function App() {
                     <span className="payment-center-eyebrow">Payment center</span>
                     <h3>Manage payments</h3>
                     <p className="muted">
-                      Send a card payment to the terminal, record cash or a check,
-                      send a payment link, or adjust the booking price here.
+                      Enter an amount and choose a payment method.
                     </p>
                   </div>
                   <div className="payment-balance-hero">
@@ -14942,80 +14886,26 @@ export default function App() {
                   </span>
                 </div>
                 <div className="payment-edit-sections">
-                  {activeScheduleReservation.status !== "canceled" ? <ManualCharges
-                    key={`charges-${activeScheduleReservation.id}`}
-                    reservation={activeScheduleReservation}
-                    request={apiRequest}
-                    onSaved={applySavedBookingTools}
-                    onRefresh={refreshReservationAndSiteData}
-                    onGenerateLink={generatePaymentLink}
-                    disabled={isSavingAdminEdit || isSavingBalanceWaiver || JSON.stringify(schedulePaymentForm) !== JSON.stringify(createSchedulePaymentForm(activeScheduleReservation))}
-                  /> : null}
-                  {activeScheduleReservation.status !== "canceled" ? (
-                    <div className="timeline-card payment-edit-card payment-method-card payment-method-card-primary">
-                      <div className="payment-method-heading">
-                        <span className="payment-method-icon" aria-hidden="true">
-                          $
-                        </span>
-                        <div>
-                          <h4>Pay by card</h4>
-                          <span className="muted">
-                            Collect a card payment for booking #{activeScheduleReservation.id}.
-                          </span>
-                        </div>
-                      </div>
-                      <div className="payment-action-layout">
-                        <label className="payment-amount-field">
-                          Amount to send to terminal
-                          <div className="currency-input">
-                            <span aria-hidden="true">$</span>
-                            <input
-                              type="number"
-                              inputMode="decimal"
-                              min="0.01"
-                              step="0.01"
-                              value={activeSchedulePaymentAmount}
-                              onChange={(event) => {
-                                setActiveSchedulePaymentAmount(event.target.value);
-                                setScheduleCardPayment(null);
-                                setPaymentLinkSuccessMessage("");
-                              }}
-                              onWheel={(event) => event.currentTarget.blur()}
-                            />
-                          </div>
-                        </label>
-                        <div className="payment-total-preview">
-                          <span>Total to charge</span>
-                          <strong>{formatCurrency(activeSchedulePaymentAmount)}</strong>
-                          <small>Booking #{activeScheduleReservation.id}</small>
-                        </div>
-                      </div>
-                      <p className="muted">
-                        Enter the amount to collect. To increase the balance for extra nights or another charge, save a manual charge above first.
-                      </p>
-                      {activeScheduleReservation.cardPaymentOptions?.length ? (
-                        <label className="payment-days-field">
-                          Fill from nightly pricing (optional)
-                          <select
-                            value=""
-                            onChange={(event) => {
-                              const option = activeScheduleReservation.cardPaymentOptions.find(
-                                (item) => String(item.nights) === event.target.value
-                              );
-                              if (!option) return;
-                              setActiveSchedulePaymentAmount(Number(option.amount).toFixed(2));
-                              setScheduleCardPayment(null);
-                              setPaymentLinkSuccessMessage("");
-                            }}>
-                            <option value="">Choose an amount</option>
-                            {activeScheduleReservation.cardPaymentOptions.map((option) => (
-                              <option key={option.nights} value={option.nights}>
-                                {option.nights} {option.nights === 1 ? "night" : "nights"} · {formatCurrency(option.amount)}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      ) : null}
+                  {activeScheduleReservation.status !== "canceled" ? <BookingPaymentForm
+                    key={`payment-${activeScheduleReservation.id}`}
+                    amount={activeSchedulePaymentAmount}
+                    onAmountChange={amount => {
+                      setActiveSchedulePaymentAmount(amount);
+                      setScheduleCardPayment(null);
+                      setGeneratedPaymentLink(null);
+                      setPaymentLinkErrorMessage("");
+                      setPaymentLinkSuccessMessage("");
+                    }}
+                    reader={terminalReader}
+                    busy={isRecordingOfficePayment || paymentLinkStates[activeScheduleReservation.id]?.isLoading || startingTerminalReservationId === activeScheduleReservation.id}
+                    terminalPending={terminalPayment?.reservationId === activeScheduleReservation.id && ["in_progress", "failed", "finalizing"].includes(terminalPayment.status)}
+                    onGenerateLink={(amount, description) => generatePaymentLink(activeScheduleReservation, "Booking payment link", {
+                      customAmount: amount, customCardAmount: amount,
+                      description: description || "Booking payment", paymentPurpose: "booking",
+                    })}
+                    onRecord={(amount, tender, checkNumber) => recordCashCheckPayment(activeScheduleReservation, amount, tender, checkNumber)}
+                    onTerminal={(amount, moto) => startTerminalPayment(activeScheduleReservation, amount, "card", { moto })}
+                    terminalControls={<>
                       <TerminalPaymentPanel
                         reader={terminalReader}
                         readerError={terminalReaderError}
@@ -15034,216 +14924,86 @@ export default function App() {
                         onChange={checked => setTerminalRememberCards(current => ({ ...current, [activeScheduleReservation.id]: checked }))}
                         disabled={startingTerminalReservationId === activeScheduleReservation.id || (terminalPayment?.reservationId === activeScheduleReservation.id && ['in_progress', 'finalizing'].includes(terminalPayment.status))}
                       />
-                      <div className="payment-primary-actions">
-                        <button
-                          type="button"
-                          className="primary-button terminal-send-button"
-                          disabled={
-                            terminalReader?.status !== "online" ||
-                            Number(activeSchedulePaymentAmount || 0) <= 0 ||
-                            startingTerminalReservationId ===
-                              activeScheduleReservation.id ||
-                            (terminalPayment?.reservationId ===
-                              activeScheduleReservation.id &&
-                              ["in_progress", "failed", "finalizing"].includes(
-                                terminalPayment.status
-                              ))
-                          }
-                          onClick={() =>
-                            startTerminalPayment(
-                              activeScheduleReservation,
-                              activeSchedulePaymentAmount,
-                              "card"
-                            )
-                          }>
-                          {startingTerminalReservationId ===
-                          activeScheduleReservation.id
-                            ? "Sending to reader…"
-                            : `Charge ${formatCurrency(
-                                activeSchedulePaymentAmount
-                              )} on terminal`}
-                        </button>
-                        <button
-                          type="button"
-                          className="ghost-button phone-payment-button"
-                          disabled={
-                            !terminalReader?.motoEnabled ||
-                            terminalReader?.status !== "online" ||
-                            Number(activeSchedulePaymentAmount || 0) <= 0 ||
-                            startingTerminalReservationId ===
-                              activeScheduleReservation.id ||
-                            (terminalPayment?.reservationId ===
-                              activeScheduleReservation.id &&
-                              ["in_progress", "failed", "finalizing"].includes(
-                                terminalPayment.status
-                              ))
-                          }
-                          onClick={() =>
-                            startTerminalPayment(
-                              activeScheduleReservation,
-                              activeSchedulePaymentAmount,
-                              "card",
-                              { moto: true }
-                            )
-                          }>
-                          Take payment over phone
-                        </button>
-                      </div>
-                      <p className="payment-method-help">
-                        {terminalReader?.motoEnabled
-                          ? "For phone payments, enter the card details securely on the Stripe reader."
-                          : "Phone payments will become available here when MOTO is enabled on the server."}
-                      </p>
-                  {activeScheduleReservation.status !== "canceled" ? <SavedPaymentMethodsPanel key={`saved-${activeScheduleReservation.id}`} reservation={activeScheduleReservation} request={apiRequest} amount={activeSchedulePaymentAmount} onPayment={async () => {
-                    const updated = await apiRequest(`/reservations/${activeScheduleReservation.id}`);
-                    applySavedBookingTools(updated);
-                    await refreshReservationAndSiteData();
-                  }} /> : null}
-
-                    </div>
-                  ) : null}
-
-                  {activeScheduleReservation.status !== "canceled" ? (
-                  <div className="timeline-card payment-edit-card payment-method-card">
-                    <div className="payment-method-heading">
-                      <span className="payment-method-icon payment-method-icon-cash" aria-hidden="true">
-                        ✓
-                      </span>
-                      <div>
-                        <h4>Cash or check</h4>
-                        <span className="muted">
-                          Record money already received. This does not charge
-                          a card.
-                        </span>
-                      </div>
-                    </div>
-                    <div className="payment-action-layout payment-action-layout-cash">
-                      <label className="payment-amount-field">
-                        Amount received
-                        <div className="currency-input">
-                          <span aria-hidden="true">$</span>
-                          <input
-                            type="number"
-                            min="0.01"
-                            step="0.01"
-                            value={activeScheduleCashCheckPaymentAmount}
-                            disabled={isRecordingOfficePayment}
-                            onChange={(event) =>
-                              setActiveScheduleCashCheckPaymentAmount(
-                                event.target.value
-                              )
-                            }
-                            onWheel={(event) => event.currentTarget.blur()}
-                          />
+                    </>}
+                    savedMethods={<SavedPaymentMethodsPanel key={`saved-${activeScheduleReservation.id}`} reservation={activeScheduleReservation} request={apiRequest} amount={activeSchedulePaymentAmount} onPayment={async () => {
+                      const updated = await apiRequest(`/reservations/${activeScheduleReservation.id}`);
+                      applySavedBookingTools(updated);
+                      await refreshReservationAndSiteData();
+                    }} />}
+                  >
+                    {generatedPaymentLink?.reservationId ===
+                    activeScheduleReservation.id ? (
+                      <div className="generated-payment-link-card">
+                        <div>
+                          <span>Bank payment</span>
+                          <strong>
+                            {formatCurrency(generatedPaymentLink.bankAmount)}
+                          </strong>
                         </div>
-                      </label>
-                      <label>
-                        Check number <span className="optional-label">check only</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength="50"
-                          value={activeScheduleCheckNumber}
-                          disabled={isRecordingOfficePayment}
-                          onChange={(event) =>
-                            setActiveScheduleCheckNumber(event.target.value)
-                          }
-                          placeholder="Enter for check"
-                        />
-                      </label>
-                    </div>
-                    <div className="payment-primary-actions">
-                      <button
-                        type="button"
-                        className="primary-button"
-                        disabled={
-                          isRecordingOfficePayment ||
-                          Number(activeScheduleCashCheckPaymentAmount || 0) <= 0
-                        }
-                        onClick={() =>
-                          recordCashCheckPayment(
-                            activeScheduleReservation,
-                            activeScheduleCashCheckPaymentAmount,
-                            "cash"
-                          ).catch(() => {})
-                        }>
-                        {isRecordingOfficePayment
-                          ? "Recording…"
-                          : `Record ${formatCurrency(
-                              activeScheduleCashCheckPaymentAmount
-                            )} cash`}
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost-button"
-                        disabled={
-                          isRecordingOfficePayment ||
-                          Number(activeScheduleCashCheckPaymentAmount || 0) <= 0 ||
-                          !activeScheduleCheckNumber.trim()
-                        }
-                        onClick={() =>
-                          recordCashCheckPayment(
-                            activeScheduleReservation,
-                            activeScheduleCashCheckPaymentAmount,
-                            "check",
-                            activeScheduleCheckNumber
-                          ).catch(() => {})
-                        }>
-                        {isRecordingOfficePayment
-                          ? "Recording…"
-                          : `Record ${formatCurrency(
-                              activeScheduleCashCheckPaymentAmount
-                            )} check`}
-                      </button>
-                    </div>
-                  </div>
-                  ) : null}
-
-                  <div className="payment-link-generator-card">
-                    <div>
-                      <strong>Send a payment link</strong>
-                      <span className="muted">
-                        Request the full balance, including manual charges, or choose nights from automatic pricing. The link can be paid by bank or card.
-                      </span>
-                    </div>
-                    <div className="payment-link-generator-controls">
-                      <label>
-                        Amount to request
-                        <select
-                          value={paymentLinkNights}
-                          onChange={(event) => setPaymentLinkNights(event.target.value)}>
-                          <option value="full">Full unpaid balance</option>
-                          {Array.from({
-                            length: Math.max(0, Number(activeScheduleReservation.unpaidStayNights || 0)),
-                          }, (_, index) => {
-                            const nights = index + 1;
-                            return <option key={nights} value={String(nights)}>{nights} {nights === 1 ? "night" : "nights"}</option>;
-                          })}
-                        </select>
-                      </label>
-                      <div className="payment-link-generator-total">
-                        <span>Requested amount</span>
-                        <strong>{formatCurrency(getPaymentLinkAmountsForNights(activeScheduleReservation, paymentLinkNights).bankAmount)} bank · {formatCurrency(getPaymentLinkAmountsForNights(activeScheduleReservation, paymentLinkNights).cardAmount)} card</strong>
+                        {!generatedPaymentLink.bankOnly ? <div>
+                          <span>Credit card payment</span>
+                          <strong>
+                            {formatCurrency(generatedPaymentLink.cardAmount)}
+                          </strong>
+                        </div> : null}
+                        <label>
+                          Riverpark payment link
+                          <input
+                            readOnly
+                            value={generatedPaymentLink.checkoutUrl}
+                            onFocus={(event) => event.target.select()}
+                          />
+                        </label>
+                        <div className="button-row">
+                          <button
+                            type="button"
+                            className="ghost-button"
+                            onClick={copyPaymentLinkToClipboard}>
+                            Copy link
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost-button"
+                            onClick={() =>
+                              openPaymentLinkTextMessage(
+                                activeScheduleReservation
+                              )
+                            }>
+                            Text link
+                          </button>
+                          <a
+                            className="ghost-button"
+                            href={generatedPaymentLink.checkoutUrl}
+                            target="_blank"
+                            rel="noreferrer">
+                            Open link
+                          </a>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        className="primary-button"
-                        disabled={Number(activeScheduleReservation.bankRemainingBalance ?? activeScheduleReservation.remainingBalance ?? 0) <= 0}
-                        onClick={() => generatePaymentLink(
-                          activeScheduleReservation,
-                          paymentLinkNights === 'full' ? 'Full balance payment link' : `${paymentLinkNights}-night payment link`,
-                          {
-                            ...(paymentLinkNights === 'full' ? {} : {
-                              customAmount: getPaymentLinkAmountsForNights(activeScheduleReservation, paymentLinkNights).bankAmount,
-                              customCardAmount: getPaymentLinkAmountsForNights(activeScheduleReservation, paymentLinkNights).cardAmount,
-                            }),
-                            description: paymentLinkNights === 'full' ? 'Reservation balance including manual charges' : `${paymentLinkNights}-night stay payment`,
-                          }
-                        )}>
-                        Generate payment link
-                      </button>
+                    ) : null}
+                  </BookingPaymentForm> : null}
+                  {paymentLinkErrorMessage ? (
+                    <div className="message error" role="alert">
+                      {paymentLinkErrorMessage}
                     </div>
-                  </div>
+                  ) : null}
+                  {paymentLinkSuccessMessage ? (
+                    <div className="message success" role="status">
+                      {paymentLinkSuccessMessage}
+                    </div>
+                  ) : null}
+                  {activeScheduleReservation.status !== "canceled" ? <details className="payment-adjustments">
+                    <summary><span><strong>Change the balance or review manual charges</strong><small>Only needed to change what the booking owes</small></span></summary>
+                    <ManualCharges
+                      key={`charges-${activeScheduleReservation.id}`}
+                      reservation={activeScheduleReservation}
+                      request={apiRequest}
+                      onSaved={applySavedBookingTools}
+                      onRefresh={refreshReservationAndSiteData}
+                      onGenerateLink={generatePaymentLink}
+                      disabled={isSavingAdminEdit || isSavingBalanceWaiver || JSON.stringify(schedulePaymentForm) !== JSON.stringify(createSchedulePaymentForm(activeScheduleReservation))}
+                    />
+                  </details> : null}
                   <details className="payment-adjustments">
                     <summary>
                       <span>
@@ -15455,66 +15215,6 @@ export default function App() {
                 {schedulePaymentSuccessMessage ? (
                   <div className="message success">
                     {schedulePaymentSuccessMessage}
-                  </div>
-                ) : null}
-                {paymentLinkErrorMessage ? (
-                  <div className="message error">
-                    {paymentLinkErrorMessage}
-                  </div>
-                ) : null}
-                {paymentLinkSuccessMessage ? (
-                  <div className="message success">
-                    {paymentLinkSuccessMessage}
-                  </div>
-                ) : null}
-                {generatedPaymentLink?.reservationId ===
-                activeScheduleReservation.id ? (
-                  <div className="generated-payment-link-card">
-                    <div>
-                      <span>Bank payment</span>
-                      <strong>
-                        {formatCurrency(generatedPaymentLink.bankAmount)}
-                      </strong>
-                    </div>
-                    {!generatedPaymentLink.bankOnly ? <div>
-                      <span>Credit card payment</span>
-                      <strong>
-                        {formatCurrency(generatedPaymentLink.cardAmount)}
-                      </strong>
-                    </div> : null}
-                    <label>
-                      Riverpark payment link
-                      <input
-                        readOnly
-                        value={generatedPaymentLink.checkoutUrl}
-                        onFocus={(event) => event.target.select()}
-                      />
-                    </label>
-                    <div className="button-row">
-                      <button
-                        type="button"
-                        className="ghost-button"
-                        onClick={copyPaymentLinkToClipboard}>
-                        Copy link
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost-button"
-                        onClick={() =>
-                          openPaymentLinkTextMessage(
-                            activeScheduleReservation
-                          )
-                        }>
-                        Text link
-                      </button>
-                      <a
-                        className="ghost-button"
-                        href={generatedPaymentLink.checkoutUrl}
-                        target="_blank"
-                        rel="noreferrer">
-                        Open link
-                      </a>
-                    </div>
                   </div>
                 ) : null}
                 {hasScheduleCardPayment ? (

@@ -6,7 +6,7 @@ import vm from "node:vm";
 function paymentLinkGenerator(request) {
   const source = readFileSync(new URL("./App.jsx", import.meta.url), "utf8");
   const start = source.indexOf("  async function generatePaymentLink(");
-  const end = source.indexOf("\n  function getPaymentLinkAmountsForNights", start);
+  const end = source.indexOf("\n  function openPaymentLinkTextMessage", start);
   const state = { rows: {}, link: null, error: "" };
   const context = vm.createContext({
     pendingPaymentLinks: { current: new Set() },
@@ -80,4 +80,43 @@ test("double clicks do not create duplicate requests and invalid amounts do not 
   assert.equal(calls, 1);
   await generate({ id: 11, remainingBalance: 0 });
   assert.match(state.rows[11].error, /unpaid nights/);
+});
+
+
+test("monthly billing explicitly requests bank-only links while booking links keep the exact card amount", async () => {
+  const requests = [];
+  const {generate} = paymentLinkGenerator(async (_path, options) => {
+    requests.push(JSON.parse(options.body)); return quote(10);
+  });
+  await generate({id:10}, "Monthly payment link", {customAmount:"349.00",paymentPurpose:"monthly"});
+  await generate({id:10}, "Booking payment link", {customAmount:"349.00",customCardAmount:"349.00"});
+  assert.equal(requests[0].paymentPurpose,"monthly");
+  assert.equal(requests[1].paymentPurpose,"booking");
+  assert.equal(requests[1].customAmount,"349.00");
+  assert.equal(requests[1].customCardAmount,"349.00");
+});
+
+test("Text link closes booking details and prepares an editable draft without sending", () => {
+  const source = readFileSync(new URL("./App.jsx", import.meta.url), "utf8");
+  const start = source.indexOf("  function openPaymentLinkTextMessage(");
+  const end = source.indexOf("\n  async function handleSchedulePaymentLink", start);
+  const state = {};
+  const context = vm.createContext({
+    generatedPaymentLink: {reservationId:42,checkoutUrl:"https://park.example/?pay=booking",bankOnly:false},
+    normalizePhoneForSms: value => value,
+    formatPhoneNumber: value => value,
+    setTextMessageForm: value => {state.draft=value;},
+    setActiveScheduleReservation: value => {state.booking=value;},
+    setIsNewMessageOpen: value => {state.open=value;},
+    setActivePage: value => {state.page=value;},
+    setPaymentLinkSuccessMessage() {},
+    setPaymentLinkErrorMessage: value => {state.error=value;},
+  });
+  vm.runInContext(`${source.slice(start,end)}\nthis.open = openPaymentLinkTextMessage;`,context);
+  context.open({id:42,first_name:"Guest",phone_number:"5415550101"});
+  assert.equal(state.booking,null); assert.equal(state.page,"messages"); assert.equal(state.open,true);
+  assert.equal(state.draft.to,"5415550101");
+  assert.match(state.draft.body,/bank account or credit card/);
+  assert.match(state.draft.body,/https:\/\/park.example\/\?pay=booking/);
+  assert.equal(state.error,"");
 });
