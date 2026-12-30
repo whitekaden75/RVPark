@@ -29,7 +29,7 @@ test('counts include files larger than the main ledger cap and preserve zero amo
 
 test('queued, processing, failed, empty and reset files give useful guidance without claiming completeness', () => {
   const empty = documentTransactionSummary([]), history = documentTransactionSummary([{ status: 'void', total: '100' }]);
-  assert.match(documentExtractionMessage({ processing_status: 'queued', metadata: {} }, empty), /Use Queue AI/);
+  assert.match(documentExtractionMessage({ processing_status: 'queued', metadata: {} }, empty), /Use Read with AI/);
   assert.match(documentExtractionMessage({ processing_status: 'queued', metadata: { ai_queued: true } }, empty), /waiting in the AI queue/);
   assert.match(documentExtractionMessage({ processing_status: 'processing' }, empty), /AI is reading/);
   assert.match(documentExtractionMessage({ processing_status: 'failed', error_message: 'Download failed' }, empty), /Download failed/);

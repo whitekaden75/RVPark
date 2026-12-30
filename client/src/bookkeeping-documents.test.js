@@ -32,6 +32,6 @@ test('active entries, bill links, matches and AI jobs must be resolved before de
   const ready = { processing_status: 'queued', metadata: {}, transaction_count: 0 };
   assert.match(documentDeleteBlocker({ ...ready, transaction_count: '2' }), /active transactions/);
   assert.match(documentDeleteBlocker({ ...ready, has_bill_links: true }), /bill links/);
-  assert.match(documentDeleteBlocker({ ...ready, has_consolidation_links: true }), /consolidation/);
+  assert.match(documentDeleteBlocker({ ...ready, has_consolidation_links: true }), /matches in Match/);
   for (const state of [{ processing_status: 'queued', metadata: { ai_queued: true } }, { processing_status: 'processing' }]) assert.ok(documentDeleteBlocker(state));
 });

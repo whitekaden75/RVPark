@@ -11,6 +11,7 @@ import { bookkeepingStorageConfig, bookkeepingStorageErrorMessage, storageCopySo
 import { registerDocumentEntryResetRoutes } from "./bookkeeping-document-reset.js";
 import { deleteBookkeepingDocument } from "./bookkeeping-document-deletion.js";
 import { documentApprovalPreviews, approveDocumentTransactions } from "./bookkeeping-document-approval.js";
+import { attachDocumentToLine, matchingReady } from "./bookkeeping-match-actions.js";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -72,20 +73,52 @@ export function registerBookkeepingRoutes(app, { pool, notify = () => {} }) {
     }
   });
 
+  async function saveUploadedFile(file, note, adminUserId) {
+    const hash = createHash("sha256").update(file.buffer).digest("hex");
+    const existing = await pool.query("SELECT id, processing_status FROM bookkeeping_documents WHERE sha256_hash = $1", [hash]);
+    if (existing.rowCount) return { existing: existing.rows[0] };
+    const idResult = await pool.query("SELECT nextval('bookkeeping_documents_id_seq') AS id");
+    const id = idResult.rows[0].id;
+    const key = `bookkeeping/${new Date().toISOString().slice(0, 7)}/${id}-${path.basename(file.originalname).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: file.buffer, ContentType: file.mimetype }));
+    const result = await pool.query(`INSERT INTO bookkeeping_documents (id, uploaded_by_admin_user_id, original_filename, mime_type, file_size_bytes, storage_key, sha256_hash, document_type, processing_status, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7,'other','queued',$8) RETURNING *`, [id, adminUserId, file.originalname, file.mimetype, file.size, key, hash, JSON.stringify({ note })]);
+    return { document: result.rows[0] };
+  }
+
   routes.post("/api/bookkeeping/documents", upload.single("file"), async (req, res) => {
     if (!req.file) return res.status(400).json({ message: "Upload a PDF, CSV, JPG, PNG, or WEBP file." });
     if (!storage || !bucket) return res.status(503).json({ message: storageConfigError });
-    const hash = createHash("sha256").update(req.file.buffer).digest("hex");
-    const existing = await pool.query("SELECT id, processing_status FROM bookkeeping_documents WHERE sha256_hash = $1", [hash]);
-    if (existing.rowCount) return res.status(409).json({ message: "This document was already uploaded.", document: existing.rows[0] });
-    const idResult = await pool.query("SELECT nextval('bookkeeping_documents_id_seq') AS id");
-    const id = idResult.rows[0].id;
-    const key = `bookkeeping/${new Date().toISOString().slice(0, 7)}/${id}-${path.basename(req.file.originalname).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-    await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: req.file.buffer, ContentType: req.file.mimetype }));
-    const note = String(req.body?.note || "").trim().slice(0, 4000);
-    const result = await pool.query(`INSERT INTO bookkeeping_documents (id, uploaded_by_admin_user_id, original_filename, mime_type, file_size_bytes, storage_key, sha256_hash, document_type, processing_status, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7,'other','queued',$8) RETURNING *`, [id, req.adminUser.id, req.file.originalname, req.file.mimetype, req.file.size, key, hash, JSON.stringify({ note })]);
+    const saved = await saveUploadedFile(req.file, String(req.body?.note || "").trim().slice(0, 4000), req.adminUser.id);
+    if (saved.existing) return res.status(409).json({ message: "This document was already uploaded.", document: saved.existing });
     notify({ reason: "bookkeeping_changed" });
-    return res.status(201).json({ document: result.rows[0] });
+    return res.status(201).json({ document: saved.document });
+  });
+
+  // Add a receipt to one statement line: a new photo/PDF, or a file already in the library.
+  routes.post("/api/bookkeeping/matching/:lineId/receipt", upload.single("file"), async (req, res) => {
+    let documentId = req.body?.documentId;
+    if (req.file) {
+      if (!storage || !bucket) return res.status(503).json({ message: storageConfigError });
+      const saved = await saveUploadedFile(req.file, "", req.adminUser.id);
+      documentId = (saved.document || saved.existing).id;
+    }
+    if (!documentId) return res.status(400).json({ message: "Choose a PDF, JPG, PNG, or WEBP file up to 15 MB." });
+    try {
+      await attachDocumentToLine({ pool, lineId: req.params.lineId, documentId, adminUserId: req.adminUser.id,
+        ...(req.body?.category === undefined ? {} : { category: String(req.body.category).slice(0, 100) }) });
+    } finally { notify({ reason: "bookkeeping_changed" }); }
+    return res.json({ attached: true, documentId: String(documentId) });
+  });
+
+  // Fix a file that AI filed under the wrong type, so its lines show up in the right place.
+  routes.patch("/api/bookkeeping/documents/:id", async (req, res) => {
+    const type = req.body?.document_type;
+    if (!["receipt", "invoice", "bank_statement", "credit_card_statement", "tax_document", "other"].includes(type) || !/^[1-9]\d*$/.test(req.params.id)) return res.status(400).json({ message: "Choose a file type." });
+    const result = await pool.query(`UPDATE bookkeeping_documents d SET document_type=$2 WHERE d.id=$1 AND d.processing_status<>'processing' AND NOT EXISTS
+      (SELECT 1 FROM bookkeeping_consolidations c JOIN bookkeeping_transactions t ON t.id IN (c.duplicate_transaction_id,c.keeper_transaction_id) WHERE t.document_id=d.id) RETURNING id,document_type`, [req.params.id, type]);
+    if (!result.rowCount) return res.status(409).json({ message: "This file is being read or already has matched entries. Undo its matches before changing its type." });
+    notify({ reason: "bookkeeping_changed" });
+    return res.json({ document: result.rows[0] });
   });
 
   routes.get("/api/bookkeeping/documents", async (_req, res) => {
@@ -98,7 +131,7 @@ export function registerBookkeepingRoutes(app, { pool, notify = () => {} }) {
       EXISTS(SELECT 1 FROM bookkeeping_consolidations c WHERE c.duplicate_transaction_id IN
         (SELECT t.id FROM bookkeeping_transactions t WHERE t.document_id=d.id) OR c.keeper_transaction_id IN
         (SELECT t.id FROM bookkeeping_transactions t WHERE t.document_id=d.id)) AS has_consolidation_links
-      FROM (SELECT * FROM bookkeeping_documents ORDER BY uploaded_at DESC,id DESC LIMIT 200) d
+      FROM (SELECT * FROM bookkeeping_documents ORDER BY uploaded_at DESC,id DESC LIMIT 5000) d
       LEFT JOIN (SELECT t.document_id,count(*) FILTER (WHERE t.status<>'void')::integer AS transaction_count,
         count(*) FILTER (WHERE t.status='void')::integer AS excluded_count,
         count(*)::integer AS history_count FROM bookkeeping_transactions t GROUP BY t.document_id) counts ON counts.document_id=d.id
@@ -185,20 +218,25 @@ export function registerBookkeepingRoutes(app, { pool, notify = () => {} }) {
       const extracted = await extractDocument({ buffer: Buffer.concat(chunks), mimetype: document.mime_type, originalname: document.original_filename }, document.metadata?.note || "", categories.rows);
       const firstTransaction = Array.isArray(extracted.transactions) ? extracted.transactions[0] : null;
       const extension = document.original_filename.includes(".") ? document.original_filename.slice(document.original_filename.lastIndexOf(".")) : "";
-      const renamedFilename = `${safeFilenamePart(extracted.documentType, "document")}-${safeFilenamePart(firstTransaction?.vendor, "unknown-vendor")}-${safeFilenamePart(firstTransaction?.transactionDate, new Date().toISOString().slice(0, 10))}${extension}`;
+      // A statement is named for its account and closing date, not for whichever store is on its first line.
+      const statement = extracted.statement;
+      const nameOnFile = statement?.accountName || firstTransaction?.vendor, dateOnFile = statement?.periodEnd || firstTransaction?.transactionDate;
+      const renamedFilename = `${safeFilenamePart(extracted.documentType, "document")}-${safeFilenamePart(nameOnFile, "unknown-vendor")}-${safeFilenamePart(dateOnFile, new Date().toISOString().slice(0, 10))}${extension}`;
       const renamedKey = `${document.storage_key.slice(0, document.storage_key.lastIndexOf("/") + 1)}${document.id}-${renamedFilename}`;
       if (renamedKey !== document.storage_key) {
         processingStage = 'copy';
         await storage.send(new CopyObjectCommand({ Bucket: bucket, CopySource: storageCopySource(bucket, document.storage_key), Key: renamedKey, ContentType: document.mime_type, MetadataDirective: "REPLACE" }));
       }
       processingStage = 'save';
+      const savesDirection = await matchingReady(client);
       await client.query("BEGIN");
       await client.query("INSERT INTO bookkeeping_extractions (document_id, model, extracted_json, confidence) VALUES ($1,$2,$3,$4)", [document.id, process.env.OPENAI_BOOKKEEPING_MODEL || "gpt-5", extracted, extracted.confidence || null]);
       for (const item of Array.isArray(extracted.transactions) ? extracted.transactions : []) {
         const tx = await client.query(`INSERT INTO bookkeeping_transactions (document_id, uploaded_by_admin_user_id, transaction_date, vendor, description, subtotal, tax, total, currency, category, payment_account, transaction_type, ai_confidence) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`, [document.id, req.adminUser.id, item.transactionDate || null, item.vendor || null, item.description || null, item.subtotal ?? null, item.tax ?? null, item.total ?? 0, item.currency || "USD", item.category || null, item.paymentAccount || null, normalizeTransactionType(item.transactionType), item.confidence || extracted.confidence || null]);
+        if (savesDirection && ["in", "out"].includes(item.moneyDirection)) await client.query("UPDATE bookkeeping_transactions SET money_direction=$2 WHERE id=$1", [tx.rows[0].id, item.moneyDirection]);
         for (const line of Array.isArray(item.lineItems) ? item.lineItems : []) await client.query("INSERT INTO bookkeeping_line_items (transaction_id, description, quantity, unit_price, amount, category) VALUES ($1,$2,$3,$4,$5,$6)", [tx.rows[0].id, line.description || "Item", line.quantity ?? null, line.unitPrice ?? null, line.amount ?? 0, line.category || null]);
       }
-      await client.query("UPDATE bookkeeping_documents SET original_filename=$2, storage_key=$3, document_type=$4, processing_status='needs_review', processed_at=NOW(), error_message=NULL,metadata=metadata || '{\"ai_queued\":false}'::jsonb WHERE id=$1", [document.id, renamedFilename, renamedKey, extracted.documentType || "other"]);
+      await client.query("UPDATE bookkeeping_documents SET original_filename=$2, storage_key=$3, document_type=$4, processing_status='needs_review', processed_at=NOW(), error_message=NULL,metadata=metadata || '{\"ai_queued\":false}'::jsonb || jsonb_build_object('statement',$5::jsonb) WHERE id=$1", [document.id, renamedFilename, renamedKey, extracted.documentType || "other", JSON.stringify(extracted.statement || null)]);
       await client.query("COMMIT");
       if(renamedKey !== document.storage_key) await storage.send(new DeleteObjectCommand({Bucket:bucket,Key:document.storage_key})).catch(() => {});
       notify({ reason: "bookkeeping_changed" });

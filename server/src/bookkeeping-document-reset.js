@@ -31,7 +31,7 @@ export async function documentResetPreview(client, documentId) {
   if (document.processing_status === 'processing' || document.metadata?.ai_queued) {
     blockers.push('This file is processing or waiting in the AI queue. Finish processing or cancel its queued job first.');
   }
-  if (matches.rowCount) blockers.push(`Undo ${matches.rowCount} consolidation/match link(s) involving this file in Reconcile first.`);
+  if (matches.rowCount) blockers.push(`Undo ${matches.rowCount} match(es) involving this file in Match first.`);
   if (bills.rowCount) blockers.push(`Unlink ${bills.rowCount} paid bill(s) first: ${bills.rows.map(row => `#${row.id} ${row.vendor || ''}`).join(', ')}.`);
   if (!entries.length) blockers.push('No active imported entries remain for this file.');
   const snapshot = createHash('sha256').update(JSON.stringify({ document, transactions: transactions.rows, matches: matches.rows, bills: bills.rows })).digest('hex');

@@ -26,6 +26,7 @@ import { createSavedPaymentMethods, storageConsentVersion, storageConsentText } 
 import { createTerminalCardStorage } from "./terminal-card-storage.js";
 import { registerBookkeepingRoutes } from "./bookkeeping.js";
 import { registerFinanceRoutes } from "./bookkeeping-finance.js";
+import { registerMatchingRoutes } from "./bookkeeping-match-actions.js";
 import { registerLodgingRoutes } from "./bookkeeping-lodging.js";
 import { registerHistoricalDailyPaymentRoutes } from "./historical-daily-payments.js";
 import { applyBookedPricing, createBookingPricingQuote, loadBookedPricing } from "./booking-pricing.js";
@@ -9259,6 +9260,7 @@ app.delete("/api/reservations/:id", async (req, res) => {
 
 registerBookkeepingRoutes(app, { pool, notify: broadcastAdminDataChange });
 registerFinanceRoutes(app, { pool, stripe, notify: broadcastAdminDataChange });
+registerMatchingRoutes(app, { pool, notify: broadcastAdminDataChange });
 registerLodgingRoutes(app, { pool, notify: broadcastAdminDataChange });
 registerHistoricalDailyPaymentRoutes(app, { pool, getReservations: fetchReservationList, notify: broadcastAdminDataChange });
 registerAfterHoursCashRoutes(app, {pool,getReservation:fetchReservationDetails,insertPayment:insertReservationPaymentEvent,findOverlap:findReservationOverlap,notify:broadcastAdminDataChange});

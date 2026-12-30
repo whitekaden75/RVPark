@@ -1,6 +1,8 @@
 import { bookkeepingRoutes } from './bookkeeping-http.js';
 import { registerBookkeepingAuditRoutes } from './bookkeeping-audit.js';
 import { createBookkeepingEntry } from './bookkeeping-entry.js';
+import { undoConsolidation } from './bookkeeping-match-actions.js';
+import { registerTaxPackageRoutes } from './bookkeeping-tax-package.js';
 const pacificDate = value => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value));
 export const cents = value => Math.round(Number(value || 0) * 100);
 const money = value => Math.round(value) / 100;
@@ -148,6 +150,7 @@ export function registerFinanceRoutes(app, { pool, stripe, notify = () => {} }) 
     }
   }
 
+  registerTaxPackageRoutes(app, { pool, report });
   routes.get('/api/bookkeeping/overview', async (req, res) => { try { res.json(await report(req.query)); } catch (error) { errorResponse(res, error); } });
   routes.get('/api/bookkeeping/reports/profit-loss', async(req,res)=>{
     try {const data=await report(req.query);res.json({...data,reportType:'profit_loss',periodStart:data.from,periodEnd:data.to,revenue:data.summary.netRevenue,expenses:data.summary.totalExpenses,netProfit:data.summary.netIncome,rows:data.categories});} catch(error){errorResponse(res,error);}
@@ -207,7 +210,7 @@ export function registerFinanceRoutes(app, { pool, stripe, notify = () => {} }) 
   });
   routes.delete('/api/bookkeeping/consolidations/:id', async (req,res) => {
     const client = await pool.connect();
-    try { await client.query('BEGIN'); const result = await client.query('DELETE FROM bookkeeping_consolidations WHERE id=$1 RETURNING duplicate_transaction_id,previous_status', [req.params.id]); if (!result.rowCount) throw Object.assign(new Error('Consolidation not found.'), { statusCode: 404 }); await client.query('UPDATE bookkeeping_transactions SET status=$2 WHERE id=$1', [result.rows[0].duplicate_transaction_id,result.rows[0].previous_status]); await client.query('COMMIT'); notify({ reason: 'bookkeeping_changed' }); res.json({ restored: true }); } catch (error) { await client.query('ROLLBACK').catch(() => {}); errorResponse(res,error); } finally { client.release(); }
+    try { await client.query('BEGIN'); await undoConsolidation(client, req.params.id); await client.query('COMMIT'); notify({ reason: 'bookkeeping_changed' }); res.json({ restored: true }); } catch (error) { await client.query('ROLLBACK').catch(() => {}); errorResponse(res,error); } finally { client.release(); }
   });
 
   routes.post('/api/bookkeeping/bills', async (req,res) => {

@@ -23,7 +23,7 @@ export function documentExtractionMessage(document, summary) {
   if (document.metadata?.ai_queued) return 'This file is waiting in the AI queue. This list updates automatically when processing finishes.';
   if (document.processing_status === 'failed') return `Processing failed: ${document.error_message || 'Return to Documents to retry this file.'}`;
   if (summary.activeCount) return '';
-  if (['uploaded', 'queued'].includes(document.processing_status)) return 'Use Queue AI in Documents to extract a fresh set of transactions from this file.';
+  if (['uploaded', 'queued'].includes(document.processing_status)) return 'Use Read with AI in Files to extract a fresh set of transactions from this file.';
   if (summary.excludedCount) return 'This file has no active transactions. Turn on excluded history to see its previous entries.';
   return 'Processing saved no transactions for this file. Check the original document before deciding whether to reset and retry it.';
 }

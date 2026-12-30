@@ -13798,7 +13798,7 @@ export default function App() {
           </MonthlyWorkspace>
         ) : null}
 
-        {activePage === "bookkeeping" ? <Suspense fallback={<Paper className="card" role="status" elevation={0}>Loading bookkeeping workspace…</Paper>}><BookkeepingPage apiRequest={apiRequest} /></Suspense> : null}
+        {activePage === "bookkeeping" ? <Suspense fallback={<Paper className="card" role="status" elevation={0}>Loading bookkeeping workspace…</Paper>}><BookkeepingPage apiRequest={apiRequest} apiBaseUrl={apiBaseUrl} /></Suspense> : null}
 
         {activePage === "messages" ? (
           <Paper component="section" className="card messaging-page" elevation={0}>

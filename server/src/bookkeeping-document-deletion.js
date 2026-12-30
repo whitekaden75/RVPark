@@ -25,7 +25,7 @@ export async function deleteBookkeepingDocument({ pool, storage, bucket, storage
     if (bills.rowCount) throw fail('This file or an excluded entry is linked to a bill. Remove its bill links before deleting the file.');
     const matches = await client.query(`SELECT id FROM bookkeeping_consolidations
       WHERE duplicate_transaction_id=ANY($1::bigint[]) OR keeper_transaction_id=ANY($1::bigint[]) LIMIT 1`, [ids]);
-    if (matches.rowCount) throw fail('An excluded entry is linked to a consolidation or match. Undo those links in Reconcile before deleting the file.');
+    if (matches.rowCount) throw fail('An excluded entry is linked to a consolidation or match. Undo those links in Match before deleting the file.');
     if (ids.length) {
       await client.query('DELETE FROM bookkeeping_line_items WHERE transaction_id=ANY($1::bigint[])', [ids]);
       const excluded = await client.query("DELETE FROM bookkeeping_transactions WHERE document_id=$1 AND status='void' RETURNING id", [documentId]);
