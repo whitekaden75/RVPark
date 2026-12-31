@@ -6,7 +6,7 @@ export function normalizePhone(value) {
   return digits.length === 10 ? `+1${digits}` : digits ? `+${digits}` : '';
 }
 
-export function createMessaging({ pool, accountSid, authToken, webhookBaseUrl, notify, onIncomingMessage = async () => {} }) {
+export function createMessaging({ pool, accountSid, authToken, webhookBaseUrl, notify, onIncomingMessage = async () => {}, onDeliveryFailure = async () => {} }) {
   const base = String(webhookBaseUrl || '').replace(/\/+$/, '');
   const router = express.Router();
   router.use(express.urlencoded({ extended: false, limit: '64kb' }));
@@ -38,7 +38,9 @@ export function createMessaging({ pool, accountSid, authToken, webhookBaseUrl, n
       message.body || '', message.status || 'queued', message.error_code || null,
       Number(message.num_media) || 0, message.date_sent || message.date_created || null]);
     notify({ reason: 'messages_changed' });
-    return result.rows[0];
+    const saved = result.rows[0];
+    if (['failed', 'undelivered'].includes(saved?.status) && String(saved.direction).startsWith('outbound')) await onDeliveryFailure(saved);
+    return saved;
   }
 
   router.post('/incoming', async (req, res) => {

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { prepareMonthlyPaymentText } from './monthly-payments.js';
+import { prepareMonthlyPaymentText, roundToDollar } from './monthly-payments.js';
 
 const money = value => Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
@@ -41,7 +41,7 @@ export default function MonthlyElectricityCorrections({ request, onPreviewText }
         <div className="result-header"><strong>{row.name}{row.sites.length ? ` · Site ${row.sites.join(', ')}` : ''}</strong>
           <button type="button" className="ghost-button" disabled={busy} onClick={() => review(row)}>Preview corrected text…</button></div>
         <p>November electricity: {money(row.oldElectricCharge)} → {money(row.electricCharge)} · {row.usage} kWh</p>
-        <p className="muted small-text">Correct cash/check total: {money(row.total)}. Previous text: {row.previousTextStatus}.</p>
+        <p className="muted small-text">Correct cash/check total: {money(roundToDollar(row.total))}. Previous text: {row.previousTextStatus}.</p>
       </article>)}
       {result.skipped.length ? <details><summary>Skipped bookings ({result.skipped.length})</summary>
         <ul>{result.skipped.map(row => <li key={row.reservationId}>{row.name}: {row.reason}</li>)}</ul>

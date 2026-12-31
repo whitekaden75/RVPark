@@ -12,6 +12,7 @@ import {
   DialogContent,
   DialogTitle,
   Paper,
+  Snackbar,
   Stack,
   TextField,
   Typography,
@@ -29,6 +30,9 @@ import MonthlyElectricityCorrections from "./MonthlyElectricityCorrections.jsx";
 import MonthlyMetersPanel from "./MonthlyMetersPanel.jsx";
 import MonthlyPaymentTracker from "./MonthlyPaymentTracker.jsx";
 import MonthlyWorkspace from "./MonthlyWorkspace.jsx";
+import { MonthlyElectricityUsage, MonthlyStatementControls } from "./MonthlyStatement.jsx";
+import MonthlyTextDialog from "./MonthlyTextDialog.jsx";
+import FailedTextAlerts from "./FailedTextAlerts.jsx";
 import Search from "@mui/icons-material/Search";
 import CreditCard from "@mui/icons-material/CreditCard";
 import KeyboardArrowDown from "@mui/icons-material/KeyboardArrowDown";
@@ -2523,7 +2527,7 @@ function PublicPaymentPage({ token }) {
                 </div>
                 <div className="public-payment-office-option">
                   <h2>Pay cash or check in our office — no processing fee</h2>
-                  <strong>{formatCurrency(paymentDetails.cashAmount ?? paymentDetails.bankAmount)}</strong>
+                  <strong>{formatCurrency(paymentDetails.officeAmount ?? paymentDetails.cashAmount ?? paymentDetails.bankAmount)}</strong>
                   <p>We accept cash and checks in the Riverpark RV Resort office at 2956 Rogue River Hwy, Grants Pass, OR 97527. No online payment is needed when paying in the office.</p>
                 </div>
               </>
@@ -6512,6 +6516,9 @@ export default function App() {
   }
   const [expandedMonthlyGuest, setExpandedMonthlyGuest] = useState(null);
   const [openedMonthlyGuests, setOpenedMonthlyGuests] = useState({});
+  const [monthlyStatementMonths, setMonthlyStatementMonths] = useState({});
+  const [monthlyTextDraft, setMonthlyTextDraft] = useState(null);
+  const [monthlyTextResult, setMonthlyTextResult] = useState(null);
   const [generatedPaymentLink, setGeneratedPaymentLink] = useState(null);
   const [paymentLinkStates, setPaymentLinkStates] = useState({});
   const pendingPaymentLinks = useRef(new Set());
@@ -9387,6 +9394,7 @@ export default function App() {
         bankAmount: result.bankAmount,
         cardAmount: result.cardAmount,
         cashAmount: result.cashAmount,
+        officeAmount: result.officeAmount,
         bankProcessingFee: result.bankProcessingFee,
         bankOnly: result.bankOnly,
         checkoutUrl: result.paymentUrl || result.checkoutUrl,
@@ -10796,13 +10804,10 @@ export default function App() {
     if (String(activeScheduleReservation?.id) === String(reservation.id)) setActiveScheduleReservation(reservation);
   }
 
+  // Texts from the monthly page are reviewed and sent without leaving it.
   function openMonthlyTextPreview(draft) {
-    setTextMessageForm({ to: formatPhoneNumber(draft.to), body: draft.body });
-    setTextMessageError("");
-    setTextMessageSuccess("");
-    setMessageMode("text");
-    setIsNewMessageOpen(true);
-    setActivePage("messages");
+    setMonthlyTextResult(null);
+    setMonthlyTextDraft(draft);
   }
 
   async function addMonthlyMeterReading(reservation) {
@@ -13487,7 +13492,7 @@ export default function App() {
               <div className="fin-section-title monthly-list-title">
                 <div>
                   <h2>{monthlyView === "meters" ? "Meter readings" : "Guest directory"}</h2>
-                  <p>{monthlyView === "meters" ? "Enter readings by site or open History to correct an earlier reading." : "Open a guest to collect payment, prepare a statement, or edit billing."}</p>
+                  <p>{monthlyView === "meters" ? "Enter readings by site or open History to correct an earlier reading." : "Preview a rent statement here, or open a guest to see electricity, collect payment, or edit billing."}</p>
                 </div>
                 {monthlyView === "billing" ? <div className="fin-actions">
                   <span className={`monthly-status ${terminalReader?.status === "online" ? "is-paid" : ""}`}><CreditCard aria-hidden="true" /> Terminal · {terminalReader?.status || "unavailable"}</span>
@@ -13552,6 +13557,7 @@ export default function App() {
                   const expanded = expandedMonthlyGuest === reservation.id;
                   const guestName = [reservation.first_name, reservation.last_name].filter(Boolean).join(" ");
                   const site = displayStay?.site_number;
+                  const statementMonth = monthlyStatementMonths[reservation.id] ?? today.slice(0, 7);
                   return (
                     <article key={reservation.id} className="monthly-guest-item">
                       <button type="button" className="monthly-ledger-row" aria-expanded={expanded} aria-controls={`monthly-guest-${reservation.id}`}
@@ -13568,8 +13574,14 @@ export default function App() {
                           <KeyboardArrowDown aria-hidden="true" />
                         </span>
                       </button>
+                      <MonthlyStatementControls reservation={reservation} month={statementMonth}
+                        onMonth={value => setMonthlyStatementMonths(current => ({ ...current, [reservation.id]: value }))}
+                        amount={chargeAmount} useCustomAmount={monthlyChargeAmounts[reservation.id] != null}
+                        request={apiRequest} onPreviewText={openMonthlyTextPreview} />
                       <div id={`monthly-guest-${reservation.id}`} hidden={!expanded}>
                       {openedMonthlyGuests[reservation.id] ? <div className="monthly-guest-detail">
+                        <MonthlyElectricityUsage reservation={reservation} month={statementMonth} request={apiRequest}
+                          active={expanded && monthlyView === "billing"} />
                         <div className="result-header">
                           <p className="muted">{formatPhoneNumber(reservation.phone_number || "") || "No phone on file"}</p>
                           <div className="fin-actions">
@@ -13601,7 +13613,7 @@ export default function App() {
                           </div>
                         </div>
                         <MonthlyPaymentsPanel key={`monthly-payments-${reservation.id}`} reservation={reservation} amount={chargeAmount} useCustomAmount={monthlyChargeAmounts[reservation.id] != null} today={today}
-                          request={apiRequest} onPayment={applyMonthlyRecordedPayment} onPreviewText={openMonthlyTextPreview} />
+                          request={apiRequest} onPayment={applyMonthlyRecordedPayment} onPreviewText={openMonthlyTextPreview} showStatement={false} />
                         <details>
                           <summary>Stay and billing details</summary>
                           <div className="monthly-stay-details">
@@ -13692,7 +13704,7 @@ export default function App() {
                                       Monthly payment link
                                       <input aria-label={`Payment link for ${reservation.first_name} ${reservation.last_name}`} readOnly value={paymentLinkState.link.checkoutUrl} onFocus={(event) => event.target.select()} />
                                     </label>
-                                    <p className="muted small-text">Cash/check in office: {formatCurrency(paymentLinkState.link.cashAmount ?? chargeAmount)} — no processing fee.<br />
+                                    <p className="muted small-text">Cash/check in office: {formatCurrency(paymentLinkState.link.officeAmount ?? paymentLinkState.link.cashAmount ?? chargeAmount)} — no processing fee.<br />
                                       Online bank: {formatCurrency(paymentLinkState.link.bankAmount)}{Number(paymentLinkState.link.bankProcessingFee) > 0 ? ` (includes ${formatCurrency(paymentLinkState.link.bankProcessingFee)} processing fee)` : ''}{!paymentLinkState.link.bankOnly ? ` · ${formatCurrency(paymentLinkState.link.cardAmount)} card` : ''}</p>
                                     <div className="button-row">
                                       <button type="button" className="ghost-button" onClick={async () => {
@@ -13795,6 +13807,16 @@ export default function App() {
                 <button type="button" className="fin-text-button" onClick={() => setMonthlyChargeAmounts({})}>Reset custom charge amounts</button>
               </div> : null}
             </section>
+            {monthlyTextDraft ? <MonthlyTextDialog draft={monthlyTextDraft} request={apiRequest} formatPhone={formatPhoneNumber}
+              onClose={() => setMonthlyTextDraft(null)}
+              onSent={result => { setMonthlyTextDraft(null); setMonthlyTextResult(result); }} /> : null}
+            <Snackbar open={Boolean(monthlyTextResult)} autoHideDuration={monthlyTextResult?.warning ? null : 10000}
+              anchorOrigin={{ vertical: "top", horizontal: "center" }}
+              onClose={(_event, reason) => { if (reason !== "clickaway") setMonthlyTextResult(null); }}>
+              <Alert severity={monthlyTextResult?.warning ? "warning" : "success"} variant="filled" onClose={() => setMonthlyTextResult(null)}>
+                {monthlyTextResult?.message}
+              </Alert>
+            </Snackbar>
           </MonthlyWorkspace>
         ) : null}
 
@@ -15257,6 +15279,7 @@ export default function App() {
           </div>
         ) : null}
       </main>
+      <FailedTextAlerts request={apiRequest} formatPhone={formatPhoneNumber} />
     </Container>
   );
 }

@@ -23,6 +23,33 @@ export function calculateElectricityCharge(usage, month) {
   return usage == null ? null : Math.round(Math.max(Number(usage) * 0.17 - getElectricityAllowance(month), 0) * 100) / 100;
 }
 
+// Monthly cash/check totals are whole dollars. Online bank amounts stay exact.
+export function roundToDollar(amount) {
+  if (amount === '' || amount == null || !Number.isFinite(Number(amount)) || Number(amount) <= 0) return amount;
+  return Math.max(1, Math.round(Math.round(Number(amount) * 100) / 100)).toFixed(2);
+}
+
+// The electricity month is billed together with the following month's rent.
+// The statement text and the usage shown to staff both use this one lookup.
+export async function loadMonthlyStatement({ reservationId, paymentMonth, request }) {
+  return request(`/reservations/${reservationId}/monthly-statement?month=${encodeURIComponent(paymentMonth)}&rentMonth=${encodeURIComponent(nextBillingMonth(paymentMonth))}`);
+}
+
+const shortDate = value => new Date(`${value}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
+export function describeElectricity(statement, month) {
+  const readings = [...(statement.meterReadings || [])].reverse();
+  const title = `Electricity used in ${monthLabel(month)}`;
+  if (statement.usage == null) return { title, value: 'No usage recorded', details: [readings.length
+    ? `Only a starting meter reading is saved (${Number(readings.at(-1).reading).toLocaleString('en-US')} on ${shortDate(readings.at(-1).reading_date)}). Usage will show after the next reading.`
+    : 'No meter reading is saved for this month, so the statement has no electricity charge.'] };
+  return { title, value: `${Number(statement.usage).toLocaleString('en-US')} kWh · ${money(statement.electricCharge)}`, details: [
+    ...readings.filter(row => row.usage_kwh != null && row.previous_reading != null).map(row =>
+      `Meter ${Number(row.previous_reading).toLocaleString('en-US')} → ${Number(row.reading).toLocaleString('en-US')}, read ${shortDate(row.reading_date)}`),
+    ...(Number(statement.electricAllowance) > 0 ? [`Includes the ${money(statement.electricAllowance)} summer allowance.`] : []),
+  ] };
+}
+
 export function paymentTenderLabel(payment) {
   const type = payment.tenderType || String(payment.note || "").match(/\bTender:\s*(cash|check|card)\b/i)?.[1]?.toLowerCase();
   if (type === "cash") return "Cash";
@@ -70,7 +97,7 @@ export async function prepareMonthlyPaymentText({ reservation, amount, useCustom
     body = lines.join('\n');
   } else {
     const rentMonth = nextBillingMonth(paymentMonth);
-    const statement = await request(`/reservations/${reservation.id}/monthly-statement?month=${encodeURIComponent(paymentMonth)}&rentMonth=${encodeURIComponent(rentMonth)}`);
+    const statement = await loadMonthlyStatement({ reservationId: reservation.id, paymentMonth, request });
     if (statement?.rent == null || !Number.isFinite(Number(statement.total))) throw new Error("Set the guest's seasonal rent before preparing a statement.");
     const requestedAmount = Number(useCustomAmount ? amount : statement.total);
     if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) throw new Error("Enter the monthly payment amount before preparing a text.");
@@ -86,15 +113,16 @@ export async function prepareMonthlyPaymentText({ reservation, amount, useCustom
     for (const charge of statement.recurringCharges || []) lines.push(`${charge.description}: ${money(charge.amount)}`);
     lines.push(statement.usage == null ? `Electricity for ${monthLabel(paymentMonth)}: no usage charge recorded.`
       : `Electricity for ${monthLabel(paymentMonth)}: ${money(statement.electricCharge)}`);
-    if (useCustomAmount && requestedAmount !== Number(statement.total)) lines.push(`Statement total: ${money(statement.total)}`, `Requested payment: ${money(requestedAmount)}`);
+    if (useCustomAmount && requestedAmount !== Number(statement.total)) lines.push(`Statement total: ${money(roundToDollar(statement.total))}`, `Requested payment: ${money(requestedAmount)}`);
     const fee = Number(link.bankProcessingFee || 0);
-    lines.push(`Cash/check total: ${money(link.cashAmount ?? requestedAmount)}.`,
+    const exactAmount = Number(link.cashAmount ?? requestedAmount), officeAmount = Number(link.officeAmount ?? exactAmount);
+    lines.push(`Cash/check total: ${money(officeAmount)}${officeAmount !== exactAmount ? ' (rounded to the nearest dollar)' : ''}.`,
       `Cash and check are accepted in our office with no processing fee.`);
     if (fee > 0) lines.push(`Online bank processing fee: ${money(fee)}.`, `Total if paying online by bank: ${money(link.bankAmount)}.`);
     else lines.push(`Online bank total: ${money(link.bankAmount ?? requestedAmount)}.`);
     lines.push(`Pay securely by bank account: ${link.paymentUrl}`);
     body = lines.join("\n");
   }
-  // This returns a draft only. The existing message composer owns the explicit Send action.
-  return { to: reservation.phone_number, body };
+  // This returns a draft only. The message window owns the explicit Send action.
+  return { to: reservation.phone_number, body, name: [reservation.first_name, reservation.last_name].filter(Boolean).join(' ') };
 }

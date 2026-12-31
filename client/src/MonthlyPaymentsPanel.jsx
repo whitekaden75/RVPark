@@ -1,7 +1,8 @@
 import BankPaymentStatus from "./BankPaymentStatus.jsx";
+import { MonthlyStatementControls } from "./MonthlyStatement.jsx";
 import { useEffect, useRef, useState } from "react";
 import { monthlyPaymentPayload, monthlyPaymentStorageKey, monthLabel, paymentTenderLabel,
-  prepareMonthlyPaymentText, saveMonthlyOfficePayment } from "./monthly-payments.js";
+  prepareMonthlyPaymentText, roundToDollar, saveMonthlyOfficePayment } from "./monthly-payments.js";
 
 const money = value => Number(value || 0).toLocaleString("en-US", { style: "currency", currency: "USD" });
 function restorePayment(id) {
@@ -9,11 +10,13 @@ function restorePayment(id) {
   catch { return null; }
 }
 
-export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmount = false, today, request, onPayment, onPreviewText, initialMonth }) {
+export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmount = false, today, request, onPayment, onPreviewText, initialMonth, showStatement = true }) {
+  // Cash and checks are collected in whole dollars unless staff typed their own amount.
+  const officeAmount = useCustomAmount ? amount : roundToDollar(amount);
   const [pending, setPending] = useState(() => restorePayment(reservation.id));
   const [open, setOpen] = useState(() => Boolean(restorePayment(reservation.id)));
   const [form, setForm] = useState(() => restorePayment(reservation.id) || {
-    amount, tenderType: "cash", checkNumber: "", paymentDate: today, paymentMonth: initialMonth || today.slice(0, 7), note: ""
+    amount: officeAmount, tenderType: "cash", checkNumber: "", paymentDate: today, paymentMonth: initialMonth || today.slice(0, 7), note: ""
   });
   const [busy, setBusy] = useState(false);
   const [textBusy, setTextBusy] = useState(false);
@@ -67,13 +70,12 @@ export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmo
     } finally { inFlight.current = false; setBusy(false); }
   }
 
-  async function previewText(payment = null) {
+  async function previewReceipt(payment) {
     if (textInFlight.current) return;
     textInFlight.current = true;
     setTextBusy(true); setError("");
     try {
-      const draft = await prepareMonthlyPaymentText({ reservation, amount, useCustomAmount, payment,
-        paymentMonth: statementMonth, request, baseUrl: window.location.origin });
+      const draft = await prepareMonthlyPaymentText({ reservation, payment, request });
       onPreviewText(draft);
     } catch (error) { setError(error.message); }
     finally { textInFlight.current = false; setTextBusy(false); }
@@ -84,14 +86,14 @@ export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmo
     <div className="monthly-payment-heading"><h4>Cash &amp; check payments</h4>
       <div className="button-row">
         <button type="button" className="primary-button" disabled={busy} aria-expanded={open}
-          onClick={() => { if (!open && !pending) setForm(current => ({ ...current, amount, paymentDate: today })); setOpen(value => !value); }}>
+          onClick={() => { if (!open && !pending) setForm(current => ({ ...current, amount: officeAmount, paymentDate: today })); setOpen(value => !value); }}>
           {open ? "Close payment form" : "Record cash or check"}
         </button>
       </div>
     </div>
     {error ? <p className="message error" role="alert">{error}</p> : null}
     {notice ? <div className="message success" role="status">{notice}</div> : null}
-    {lastPayment ? <button type="button" className="ghost-button" disabled={textBusy || !reservation.phone_number} onClick={() => previewText(lastPayment)}>Text payment receipt…</button> : null}
+    {lastPayment ? <button type="button" className="ghost-button" disabled={textBusy || !reservation.phone_number} onClick={() => previewReceipt(lastPayment)}>Text payment receipt…</button> : null}
     {open ? <form onSubmit={recordPayment} className="monthly-office-payment-form">
       <fieldset disabled={busy || Boolean(pending)} className="monthly-settings-grid">
         <label>Payment method<select value={form.tenderType} onChange={event => update("tenderType", event.target.value)}><option value="cash">Cash</option><option value="check">Check</option></select></label>
@@ -104,17 +106,12 @@ export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmo
       {pending && !busy ? <p className="muted small-text">Retry this same payment to confirm whether it was saved before recording another one.</p> : null}
       <button type="submit" className="primary-button" disabled={busy}>{busy ? "Saving payment…" : pending ? "Retry saving this payment" : `Record ${money(form.amount)} ${form.tenderType} payment`}</button>
     </form> : null}
-    <details className="monthly-payment-history monthly-statement-text">
+    {showStatement ? <details className="monthly-payment-history monthly-statement-text">
       <summary>Text a monthly statement</summary>
-      <div className="monthly-statement-controls">
-        <label>Electricity month<input type="month" value={statementMonth} onChange={event => setStatementMonth(event.target.value)} /></label>
-        <button type="button" className="ghost-button" disabled={textBusy || busy || !reservation.phone_number || !statementMonth} onClick={() => previewText()}>
-          {textBusy ? "Preparing text…" : "Preview statement text"}
-        </button>
-      </div>
+      <MonthlyStatementControls reservation={reservation} month={statementMonth} onMonth={setStatementMonth}
+        amount={amount} useCustomAmount={useCustomAmount} request={request} onPreviewText={onPreviewText} />
       <p className="muted small-text">The statement includes electricity for the selected month and rent for the following month.</p>
-      {!reservation.phone_number ? <p className="muted small-text">Add a phone number to this guest’s booking first.</p> : null}
-    </details>
+    </details> : null}
     <details className="monthly-payment-history" onToggle={event => setHistoryOpen(event.currentTarget.open)}>
       <summary>Payment history ({reservation.paymentEvents?.length || 0})</summary>
       <button type="button" className="ghost-button" disabled={historyLoading} onClick={() => setRefresh(value => value + 1)}>Refresh payments</button>
@@ -124,7 +121,7 @@ export default function MonthlyPaymentsPanel({ reservation, amount, useCustomAmo
         {Number(payment.processingFee) > 0 ? <p className="muted small-text">Rent/utilities: {money(payment.amount)} · Bank processing fee: {money(payment.processingFee)}</p> : null}
         <p>Received {payment.paymentDate}{payment.paymentMonth ? ` · For ${monthLabel(payment.paymentMonth)}` : ""}</p>
         {payment.note ? <p className="muted small-text">{payment.note.replace(/\.?\s*Price type: (bank|card)/i, "").replace(/\.?\s*Tender: (cash|check|card)/i, "")}</p> : null}
-        <button type="button" className="ghost-button" disabled={textBusy || !reservation.phone_number} onClick={() => previewText(payment)}>Text receipt…</button>
+        <button type="button" className="ghost-button" disabled={textBusy || !reservation.phone_number} onClick={() => previewReceipt(payment)}>Text receipt…</button>
       </li>)}</ol> : <p className="muted">No payments recorded yet.</p>}
     </details>
   </section>;

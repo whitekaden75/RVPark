@@ -14,6 +14,11 @@ export function bankFeePolicy(env = process.env) {
   return { version: bankFeeVersion, basisPoints, capCents };
 }
 
+// Monthly cash/check totals are whole dollars. The bank debit stays exact.
+export function officeTotal(amount) {
+  return Math.max(1, Math.round(Math.round(Number(amount) * 100) / 100));
+}
+
 export function bankPaymentAmounts(amount, policy = null) {
   const cashCents = Math.round(Number(amount) * 100);
   if (!Number.isSafeInteger(cashCents) || cashCents < 0) throw new Error('Invalid payment amount.');
@@ -35,7 +40,9 @@ export function bankPaymentAmounts(amount, policy = null) {
 
 export function paymentLinkAmounts(link, remaining) {
   const principal = link.customAmount || remaining.bankAmount;
-  return { ...bankPaymentAmounts(principal, link.bankFeePolicy || null),
+  const amounts = bankPaymentAmounts(principal, link.bankFeePolicy || null);
+  // Links sent before rounding keep the exact office amount they quoted.
+  return { ...amounts, officeAmount: link.officeAmount || amounts.cashAmount,
     cardAmount: link.bankOnly ? null : link.customCardAmount || (link.customAmount ? getCardPrice(link.customAmount) : remaining.cardAmount) };
 }
 

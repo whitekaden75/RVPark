@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import vm from "node:vm";
 import { getCardPrice, roundCurrency } from "./reservation-pricing.js";
-import { bankFeePolicy, bankPaymentAmounts, paymentLinkAmounts, officePaymentNotice } from './bank-processing-fees.js';
+import { bankFeePolicy, bankPaymentAmounts, paymentLinkAmounts, officePaymentNotice, officeTotal } from './bank-processing-fees.js';
 
 const source = readFileSync(new URL("./index.js", import.meta.url), "utf8");
 
@@ -113,7 +113,7 @@ function linkGenerator(reservationOverrides = {}) {
     allowedClientOrigins: ['https://park.example'], syncOpenStripePayments: async () => {},
     fetchReservationDetails: async () => ({ id:42,status:'active',siteStays:[], ...reservationOverrides }),
     getRemainingBalancePaymentAmounts: () => ({bankAmount:25,cardAmount:25.99}),
-    roundCurrency,getCardPrice,bankFeePolicy: () => bankFeePolicy({}),bankPaymentAmounts,officePaymentNotice,
+    roundCurrency,getCardPrice,bankFeePolicy: () => bankFeePolicy({}),bankPaymentAmounts,officePaymentNotice,officeTotal,
     toAmountCents: amount => Math.round(Number(amount)*100),
     pool: {query: async () => ({rows:[]})}, createGuestPaymentLinkToken: (...args) => {tokenArgs=args;return 'signed';}
   });
@@ -134,6 +134,8 @@ test('only the monthly billing action creates bank-only links, independent of bo
       assert.equal(res.body.bankAmount,monthly ? '730.94' : '725.94');
       assert.equal(res.body.bankProcessingFee,monthly ? '5.00' : '0.00');
       assert.equal(res.body.bankOnly,monthly);
+      assert.equal(res.body.officeAmount,monthly ? '726.00' : '725.94');
+      assert.equal(tokenArgs[6],monthly ? 726 : null);
       assert.equal(res.body.cardAmount,monthly ? null : '747.99');
       assert.equal(tokenArgs[1],725.94);
       assert.equal(tokenArgs[4]?.version,monthly ? 'ach-processing-v1' : undefined);
@@ -153,6 +155,14 @@ test('booking links collect the exact entered amount above the balance for bank 
     await call('post',method);
     assert.equal(sessions.at(-1).line_items[0].price_data.unit_amount,34900);
   }
+});
+
+test('monthly cash/check totals round to the nearest dollar while the bank debit stays exact', () => {
+  assert.deepEqual([800.94, 800.49, 800.5, 712.37, 600, 0.2].map(officeTotal), [801, 800, 801, 712, 600, 1]);
+  const link = { reservationId: 42, customAmount: 712.37, bankOnly: true, bankFeePolicy: bankFeePolicy({}) };
+  const rounded = paymentLinkAmounts({ ...link, officeAmount: 712 }, {});
+  assert.equal(rounded.officeAmount, 712); assert.equal(rounded.cashAmount, 712.37); assert.equal(rounded.bankAmount, 717.37);
+  assert.equal(paymentLinkAmounts(link, {}).officeAmount, 712.37, 'already sent links keep their quoted office amount');
 });
 
 test('invalid custom amounts cannot silently fall back to a reservation balance', async () => {

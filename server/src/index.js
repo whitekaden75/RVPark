@@ -1,6 +1,6 @@
 import cors from "cors";
 import { resolveStripePayment, loadBankPaymentStatuses } from "./bank-payment-status.js";
-import { bankFeePolicy, bankPaymentAmounts, paymentLinkAmounts, paymentCreditAmounts, officePaymentNotice } from './bank-processing-fees.js';
+import { bankFeePolicy, bankPaymentAmounts, paymentLinkAmounts, paymentCreditAmounts, officePaymentNotice, officeTotal } from './bank-processing-fees.js';
 import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import dotenv from "dotenv";
 import express from "express";
@@ -19,6 +19,7 @@ import { registerCheckoutReturnRoutes } from "./checkout-return.js";
 import { registerMonthlyOfficePaymentRoutes } from "./monthly-office-payments.js";
 import { registerMonthlyPaymentTrackerRoutes } from "./monthly-payment-tracker.js";
 import { registerMonthlyMeterEditRoutes } from "./monthly-meter-edits.js";
+import { createTextFailures, isTextRejected, registerTextFailureRoutes, textFailureReason } from "./text-failures.js";
 import { loadMonthlyBilling, withMonthlyBilling, registerMonthlyBillingRoutes } from "./monthly-billing.js";
 import { registerElectricityCorrectionRoutes } from "./monthly-electricity-corrections.js";
 import { registerManualChargeRoutes } from "./manual-charges.js";
@@ -128,13 +129,15 @@ const isTwilioConfigured = Boolean(
   (twilioPhoneNumber || twilioMessagingServiceSid)
 );
 const adminEventClients = new Set();
+const textFailures = createTextFailures({ pool, notify: broadcastAdminDataChange });
 const messaging = createMessaging({
   pool, accountSid: twilioAccountSid,
   authToken: process.env.TWILIO_AUTH_TOKEN || "",
   webhookBaseUrl: process.env.TWILIO_WEBHOOK_BASE_URL || "",
   notify: broadcastAdminDataChange,
   onIncomingMessage: createMessageNotifier({ pool, webPush,
-    configured: () => isWebPushConfigured, getClientUrl })
+    configured: () => isWebPushConfigured, getClientUrl }),
+  onDeliveryFailure: textFailures.recordDeliveryFailure
 });
 
 if (isWebPushConfigured) {
@@ -182,13 +185,7 @@ function addSmsComplianceFooter(messageBody) {
   return `${trimmedBody}\n\nReply STOP to unsubscribe or HELP for assistance.`;
 }
 
-async function makeTwilioRequest(path, { method = "GET", form = null, timeoutMs = null } = {}) {
-  const sendingMessage = method === "POST" && path.endsWith("/Messages.json");
-  if (sendingMessage) {
-    // Fail before sending if message storage has not been migrated or is unavailable.
-    await pool.query("SELECT sid FROM text_messages LIMIT 0");
-    if (messaging.statusUrl) form = { ...form, StatusCallback: messaging.statusUrl };
-  }
+async function requestTwilio(path, { method, form, timeoutMs }) {
   const response = await fetch(`https://api.twilio.com${path}`, {
     method,
     ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
@@ -210,6 +207,24 @@ async function makeTwilioRequest(path, { method = "GET", form = null, timeoutMs 
     error.code = result.code || null;
     throw error;
   }
+  return result;
+}
+
+async function makeTwilioRequest(path, { method = "GET", form = null, timeoutMs = null } = {}) {
+  const sendingMessage = method === "POST" && path.endsWith("/Messages.json");
+  if (sendingMessage) {
+    // Fail before sending if message storage has not been migrated or is unavailable.
+    await pool.query("SELECT sid FROM text_messages LIMIT 0");
+    if (messaging.statusUrl) form = { ...form, StatusCallback: messaging.statusUrl };
+  }
+  let result;
+  try {
+    result = await requestTwilio(path, { method, form, timeoutMs });
+  } catch (error) {
+    // Every kind of outgoing text passes through here, so staff see them all.
+    if (sendingMessage) await textFailures.recordSendFailure({ to: form.To, body: form.Body, error });
+    throw error;
+  }
 
   if (sendingMessage) {
     try {
@@ -219,6 +234,7 @@ async function makeTwilioRequest(path, { method = "GET", form = null, timeoutMs 
       console.error("SMS accepted but database save failed", result.sid, error.code);
       result.storageWarning = "Twilio accepted this message, but saving it failed. Do not resend; use Sync recent Twilio history to recover it.";
     }
+    await textFailures.resolve({ to: form.To, body: form.Body, sid: result.sid });
   }
   return result;
 }
@@ -379,7 +395,7 @@ function createAdminSessionToken(adminUser) {
   return `${encodedPayload}.${signature}`;
 }
 
-function createGuestPaymentLinkToken(reservationId, amount = null, description = "", cardAmount = null, feePolicy = null, bankOnly = false) {
+function createGuestPaymentLinkToken(reservationId, amount = null, description = "", cardAmount = null, feePolicy = null, bankOnly = false, officeAmount = null) {
   const bankAmount = Number.isFinite(Number(amount)) && Number(amount) > 0 ? roundCurrency(amount) : null;
   const resolvedCardAmount = bankOnly ? null : Number.isFinite(Number(cardAmount)) && Number(cardAmount) > 0
     ? roundCurrency(cardAmount)
@@ -393,6 +409,7 @@ function createGuestPaymentLinkToken(reservationId, amount = null, description =
     ...(resolvedCardAmount !== null ? { customCardAmount: resolvedCardAmount } : {}),
     ...(feePolicy && bankAmount !== null ? { bankFeePolicy: feePolicy } : {}),
     ...(bankOnly ? { bankOnly: true } : {}),
+    ...(officeAmount ? { officeAmount } : {}),
     ...(String(description || "").trim() ? { description: String(description).trim().slice(0, 200) } : {})
   };
   const encodedPayload = encodeTokenPayload(payload);
@@ -707,6 +724,8 @@ const parkBroadcastError = (res, error) => res.status(error.status || 503).json(
     : error.message || "Unable to load the park announcement."
 });
 
+registerTextFailureRoutes(app, textFailures);
+
 app.get("/api/messages/park-broadcasts/preview", async (_req, res) => {
   try { return res.json(await parkBroadcasts.preview()); }
   catch (error) { return parkBroadcastError(res, error); }
@@ -907,7 +926,7 @@ app.post("/api/messages", async (req, res) => {
   try {
     const message = await makeTwilioRequest(
       `/2010-04-01/Accounts/${encodeURIComponent(twilioAccountSid)}/Messages.json`,
-      { method: "POST", form }
+      { method: "POST", form, timeoutMs: 15000 }
     );
 
     return res.status(201).json({
@@ -924,8 +943,12 @@ app.post("/api/messages", async (req, res) => {
     });
   } catch (error) {
     console.error("Unable to send Twilio message", error.code || error.message);
-    return res.status(error.status || 502).json({
-      message: error.message || "Unable to send the text message."
+    // A 401 here is Twilio's, not the admin's: passing it on would sign staff out.
+    if (isTextRejected(error)) return res.status(error.status === 401 ? 502 : error.status).json({
+      message: textFailureReason(error.code, error.message)
+    });
+    return res.status(502).json({ uncertain: true,
+      message: "The texting service did not confirm whether this was sent."
     });
   }
 });
@@ -6669,7 +6692,7 @@ app.get("/api/guest/payment-links/:token", async (req, res) => {
 
     const { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount } = getRemainingBalancePaymentAmounts(reservation);
     const bankOnly = link.bankOnly === true;
-    const { cashAmount, bankProcessingFee, bankAmount, cardAmount } = paymentLinkAmounts({ ...link, bankOnly }, { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount });
+    const { cashAmount, officeAmount, bankProcessingFee, bankAmount, cardAmount } = paymentLinkAmounts({ ...link, bankOnly }, { bankAmount: remainingBankAmount, cardAmount: remainingCardAmount });
 
     return res.json({
       reservationId: reservation.id,
@@ -6687,6 +6710,7 @@ app.get("/api/guest/payment-links/:token", async (req, res) => {
       cardAmount,
       bankOnly,
       cashAmount,
+      officeAmount,
       bankProcessingFee,
       officePaymentNotice,
       description: link.description || "",
@@ -8793,6 +8817,7 @@ app.post("/api/reservations/:id/payment-links", async (req, res) => {
       return res.status(400).json({ message: "This reservation does not have any unpaid nights." });
     }
 
+    const officeAmount = bankOnly ? officeTotal(cashAmount) : cashAmount;
     const description = String(req.body?.description || "").trim().slice(0, 200);
     if (bankProcessingFee > 0) {
       await pool.query('SELECT bank_processing_fee_cents,bank_processing_fee_policy,bank_processing_fee_accepted_at FROM stripe_payment_records LIMIT 0');
@@ -8803,7 +8828,8 @@ app.post("/api/reservations/:id/payment-links", async (req, res) => {
       description,
       Number.isFinite(requestedCardAmount) && requestedCardAmount > 0 ? cardAmount : null,
       feePolicy,
-      bankOnly
+      bankOnly,
+      bankOnly ? officeAmount : null
     );
     const paymentUrl = `${baseUrl}/?pay=${encodeURIComponent(token)}`;
 
@@ -8815,6 +8841,7 @@ app.post("/api/reservations/:id/payment-links", async (req, res) => {
       cardAmount: cardAmount == null ? null : cardAmount.toFixed(2),
       bankOnly,
       cashAmount: cashAmount.toFixed(2),
+      officeAmount: officeAmount.toFixed(2),
       bankProcessingFee: bankProcessingFee.toFixed(2),
       officePaymentNotice,
       description,
