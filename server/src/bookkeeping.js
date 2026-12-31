@@ -12,6 +12,7 @@ import { registerDocumentEntryResetRoutes } from "./bookkeeping-document-reset.j
 import { deleteBookkeepingDocument } from "./bookkeeping-document-deletion.js";
 import { documentApprovalPreviews, approveDocumentTransactions } from "./bookkeeping-document-approval.js";
 import { attachDocumentToLine, matchingReady } from "./bookkeeping-match-actions.js";
+import { bookkeepingModel, modelProblem } from "./bookkeeping-model.js";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -43,7 +44,7 @@ async function extractDocument(file, note = "", categories = []) {
   if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not configured.");
   const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
   return extractBookkeepingDocument(client, file, {
-    model: process.env.OPENAI_BOOKKEEPING_MODEL || "gpt-5",
+    model: bookkeepingModel(),
     note, categories,
   });
 }
@@ -230,7 +231,7 @@ export function registerBookkeepingRoutes(app, { pool, notify = () => {} }) {
       processingStage = 'save';
       const savesDirection = await matchingReady(client);
       await client.query("BEGIN");
-      await client.query("INSERT INTO bookkeeping_extractions (document_id, model, extracted_json, confidence) VALUES ($1,$2,$3,$4)", [document.id, process.env.OPENAI_BOOKKEEPING_MODEL || "gpt-5", extracted, extracted.confidence || null]);
+      await client.query("INSERT INTO bookkeeping_extractions (document_id, model, extracted_json, confidence) VALUES ($1,$2,$3,$4)", [document.id, bookkeepingModel(), extracted, extracted.confidence || null]);
       for (const item of Array.isArray(extracted.transactions) ? extracted.transactions : []) {
         const tx = await client.query(`INSERT INTO bookkeeping_transactions (document_id, uploaded_by_admin_user_id, transaction_date, vendor, description, subtotal, tax, total, currency, category, payment_account, transaction_type, ai_confidence) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`, [document.id, req.adminUser.id, item.transactionDate || null, item.vendor || null, item.description || null, item.subtotal ?? null, item.tax ?? null, item.total ?? 0, item.currency || "USD", item.category || null, item.paymentAccount || null, normalizeTransactionType(item.transactionType), item.confidence || extracted.confidence || null]);
         if (savesDirection && ["in", "out"].includes(item.moneyDirection)) await client.query("UPDATE bookkeeping_transactions SET money_direction=$2 WHERE id=$1", [tx.rows[0].id, item.moneyDirection]);
@@ -244,7 +245,7 @@ export function registerBookkeepingRoutes(app, { pool, notify = () => {} }) {
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       const message = ['download', 'copy'].includes(processingStage)
-        ? bookkeepingStorageErrorMessage(error, processingStage) : error.message;
+        ? bookkeepingStorageErrorMessage(error, processingStage) : (processingStage === 'extraction' && modelProblem(error)) || error.message;
       if (['download', 'copy'].includes(processingStage)) {
         console.warn('Bookkeeping storage request failed', {
           documentId: req.params.id, operation: processingStage, code: error.name || error.code,

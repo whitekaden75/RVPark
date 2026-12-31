@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { extractBookkeepingDocument } from "./bookkeeping-extraction.js";
+import { DEFAULT_MODEL } from "./bookkeeping-model.js";
 
 const file = { buffer: Buffer.from("sample receipt"), mimetype: "image/png", originalname: "receipt.png" };
 const categories = [
@@ -17,7 +18,7 @@ const completed = transactions => ({ status: "completed", output_text: JSON.stri
 test("extraction includes custom categories and requires a concrete suggestion for purchases", async () => {
   const result = await extractBookkeepingDocument(mockClient(completed([{ transactionType: "expense", category: "Vehicle & Fuel", tax: null, confidence: 0.6 }]), request => {
     const format = request.text.format;
-    assert.equal(request.model, "gpt-5");
+    assert.equal(request.model, DEFAULT_MODEL);
     assert.equal(format.type, "json_schema");
     assert.equal(format.strict, true);
     const schema = format.schema.properties.transactions.items.anyOf[0].properties;

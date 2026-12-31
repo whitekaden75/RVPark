@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { bookkeepingModel, DEFAULT_MODEL, modelProblem } from './bookkeeping-model.js';
 
 export const AI_BATCH = 20;
 const objectSchema = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -30,7 +31,7 @@ export function aiQuestion(lines, receipts) {
   };
 }
 
-export async function askForReceipts(client, { lines, receipts, model = 'gpt-5' }) {
+export async function askForReceipts(client, { lines, receipts, model = DEFAULT_MODEL }) {
   const response = await client.responses.create({
     model, instructions, store: false,
     input: [{ role: 'user', content: [{ type: 'input_text', text: JSON.stringify(aiQuestion(lines, receipts)) }] }],
@@ -57,9 +58,10 @@ export async function checkWithChatGpt({ lines, receipts }) {
   const refuse = message => Object.assign(new Error(message), { statusCode: 502 });
   if (!aiAvailable()) throw Object.assign(new Error('Add the OpenAI API key to the server to use this check.'), { statusCode: 503 });
   try {
-    return await askForReceipts(new OpenAI({ apiKey: process.env.OPENAI_API_KEY }), { lines, receipts, model: process.env.OPENAI_BOOKKEEPING_MODEL || 'gpt-5' });
+    return await askForReceipts(new OpenAI({ apiKey: process.env.OPENAI_API_KEY }), { lines, receipts, model: bookkeepingModel() });
   } catch (error) {
     console.warn('AI receipt check failed:', error.status || '', error.message);
+    if (modelProblem(error)) throw refuse(modelProblem(error));
     if ([401, 403].includes(error.status)) throw refuse('ChatGPT refused the request. Check the OpenAI API key on the server.');
     if (error.status === 429) throw refuse('ChatGPT is over its limit. Check your OpenAI billing, or try again in a few minutes.');
     if (error instanceof OpenAI.APIConnectionTimeoutError) throw refuse('ChatGPT took too long to answer. Try again.');

@@ -1,9 +1,11 @@
+import { DEFAULT_MODEL } from "./bookkeeping-model.js";
+
 const objectSchema = properties => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
 const nullableText = { type: ["string", "null"] };
 const nullableNumber = { type: ["number", "null"] };
 const confidence = { type: "number", minimum: 0, maximum: 1 };
 
-export async function extractBookkeepingDocument(client, file, { categories, note = "", model = "gpt-5" }) {
+export async function extractBookkeepingDocument(client, file, { categories, note = "", model = DEFAULT_MODEL }) {
   const available = categories.filter(category => category.is_active !== false && category.name?.trim() && !/^(undetermined|unknown|uncategorized|unclassified|not determined|n\/a)$/i.test(category.name.trim()));
   const names = [...new Set(available.map(category => category.name))];
   if (!names.length) throw new Error("Add an active bookkeeping category before processing documents.");
