@@ -1,3 +1,6 @@
+export const money = (value, currency = 'USD') => { try { return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(Number(value || 0)); } catch { return `${currency} ${Number(value || 0).toFixed(2)}`; } };
+export const day = value => value ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T12:00:00Z`)) : 'No date';
+
 export const noReceiptReasons = [
   ['bank_fee', 'Bank or card fee'], ['autopay', 'Subscription or autopay'], ['covered', 'On another receipt'], ['lost', 'Lost the receipt'], ['other', 'Doesn’t need one'],
 ];

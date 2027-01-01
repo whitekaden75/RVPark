@@ -40,6 +40,13 @@ export function buildTaxPackage({ report, rows, links, payouts, documents, today
     return file;
   }
 
+  // Purchases made with someone's own money, by the entry that counts in the books.
+  const paidBack = new Map();
+  for (const link of links) {
+    if (link.previous_values?.kind !== 'reimbursement') continue;
+    const key = String(link.keeper_transaction_id); paidBack.set(key, [...(paidBack.get(key) || []), byId.get(String(link.duplicate_transaction_id))].filter(Boolean));
+  }
+
   const income = [], expenses = [], transfers = [], noReceipt = [], vendors = new Map(), categoryMonths = new Map(), months = monthsBetween(from, to);
   const byMonth = (kind, category, date, amount) => {
     const key = `${kind}|${category}`;
@@ -61,7 +68,8 @@ export function buildTaxPackage({ report, rows, links, payouts, documents, today
     }
     const paperwork = evidence.get(String(entry.transactionId)) || [], row = byId.get(String(entry.transactionId)) || {};
     const statementRow = paperwork.find(isStatementRow), receipts = paperwork.filter(item => isReceiptRow(item) && item.document_id != null);
-    const category = entry.category || 'Uncategorized', vendor = receipts[0]?.vendor || entry.vendor;
+    const category = entry.category || 'Uncategorized', reimbursed = paidBack.get(String(entry.transactionId)), vendor = receipts[0]?.vendor || reimbursed?.find(isReceiptRow)?.vendor || entry.vendor;
+    const note = reimbursed ? [`Reimbursement (${[...new Set([entry.vendor, ...reimbursed.map(item => item.vendor)])].filter(Boolean).join(', ')})`, entry.description].filter(Boolean).join('. ') : entry.description;
     const account = statementRow?.payment_account || row.payment_account || (row.receipt_exception === 'paid_cash' ? 'Cash' : '');
     const attached = [...new Set(receipts.map(item => String(item.document_id)))].map((id, index, all) => addFile(id, `Receipts/${safeName(category)}`, `${entry.date} ${safeName(vendor)} $${entry.amount.toFixed(2)}${all.length > 1 ? ` part ${index + 1}` : ''}`)).filter(Boolean);
     const receiptCell = attached.length ? { link: attached[0].path, text: attached.length > 1 ? `Open (1 of ${attached.length})` : 'Open' } : null;
@@ -72,7 +80,7 @@ export function buildTaxPackage({ report, rows, links, payouts, documents, today
     } else if (['expense', 'refund'].includes(entry.type)) {
       const amount = entry.type === 'refund' ? -entry.amount : entry.amount;
       const missing = attached.length ? '' : receiptExceptions[row.receipt_exception] || (entry.type === 'refund' ? 'Store refund' : 'Missing');
-      expenses.push([category, entry.date, vendor, entry.description, amount, account, receiptCell || missing, statementRow?.source_filename || '', Number(entry.transactionId)]);
+      expenses.push([category, entry.date, vendor, note, amount, account, receiptCell || missing, statementRow?.source_filename || '', Number(entry.transactionId)]);
       byMonth('expense', category, entry.date, amount);
       if (!attached.length && entry.type === 'expense') noReceipt.push([entry.date, vendor, category, entry.amount, missing === 'Missing' ? 'Receipt still missing' : missing, account]);
       const key = merchantWords(vendor).slice(0, 3).join(' ') || vendor.toLowerCase();

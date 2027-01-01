@@ -1,6 +1,6 @@
 import { bookkeepingRoutes } from './bookkeeping-http.js';
 import { AI_BATCH, aiAvailable, checkWithChatGpt } from './bookkeeping-ai-match.js';
-import { buildMatchBoard, isReceiptRow, isStatementRow, statementCoverage } from './bookkeeping-matching.js';
+import { brief, buildMatchBoard, isReceiptRow, isStatementRow, statementCoverage } from './bookkeeping-matching.js';
 
 export const MATCHING_MIGRATION = 'sql/2026-12-30_bookkeeping_statement_matching.sql';
 const fail = (message, statusCode = 409) => Object.assign(new Error(message), { statusCode });
@@ -82,10 +82,17 @@ async function link(client, { duplicate, keeper, stripeId, reason, previous, pre
   await refreshDocument(client, duplicate.document_id);
 }
 
-async function matchReceipts(client, item, adminUserId) {
+// Money that left the business account, so it can pay someone back. Banks often list these as transfers.
+const canReimburse = row => row.transaction_type === 'expense' || (row.transaction_type === 'transfer' && row.money_direction !== 'in');
+const isReimbursement = link => link.previous_values?.kind === 'reimbursement';
+
+// With "reimbursement", the entry is the payment that paid someone back and the
+// receipts are what they bought with their own money. The payment may be typed by hand.
+async function matchReceipts(client, item, adminUserId, reimbursement = false) {
   const ids = [...new Set((item.receiptIds || []).map(String))];
   if (!ids.length || ids.length > 20 || !ids.every(validId)) throw fail('Choose a receipt for this line.', 400);
   const entry = await lockEntry(client, item.lineId);
+  if (reimbursement && !canReimburse(entry)) throw fail('Choose the payment that left your account.', 400);
   const receipts = [];
   for (const id of ids.sort((a, b) => Number(a) - Number(b))) {
     const row = await lockRow(client, id);
@@ -93,29 +100,37 @@ async function matchReceipts(client, item, adminUserId) {
     if (!isReceiptRow(row)) throw fail('Choose a receipt or invoice, not another statement line.', 400);
     if (code(row) !== code(entry)) throw fail('The receipt and statement use different currencies.', 400);
     const direction = type => ['income', 'refund'].includes(type) ? 'in' : type;
-    if (direction(row.transaction_type) !== direction(entry.transaction_type)) throw fail(`The statement line is ${entry.transaction_type}, but the receipt is ${row.transaction_type}. Edit one of them first.`, 400);
+    if (reimbursement) {
+      if (row.transaction_type !== 'expense') throw fail('Only an expense can be paid back.', 400);
+      const paid = await client.query(`SELECT c.previous_values,d.document_type FROM bookkeeping_consolidations c JOIN bookkeeping_transactions t ON t.id=c.duplicate_transaction_id
+        LEFT JOIN bookkeeping_documents d ON d.id=t.document_id WHERE c.keeper_transaction_id=$1`, [row.id]);
+      if (paid.rows.some(other => isStatementRow(other) || isReimbursement(other))) throw fail('That purchase is already matched to a payment. Undo that first.');
+    } else if (direction(row.transaction_type) !== direction(entry.transaction_type)) throw fail(`The statement line is ${entry.transaction_type}, but the receipt is ${row.transaction_type}. Edit one of them first.`, 400);
     receipts.push(row);
   }
   const existing = await client.query('SELECT previous_values FROM bookkeeping_consolidations WHERE keeper_transaction_id=$1 ORDER BY id LIMIT 1', [entry.id]);
   const total = receipts.reduce((sum, row) => sum + cents(row.total), 0), difference = cents(entry.total) - total;
   if (difference && !existing.rowCount && item.allowDifference !== true) throw fail('The amounts are different. Review this match before confirming it.');
-  const type = receipts.every(row => row.transaction_type === 'refund') ? 'refund' : entry.transaction_type;
-  const category = item.category === undefined ? entry.category || receipts.find(row => row.category)?.category : item.category;
+  const type = reimbursement ? 'expense' : receipts.every(row => row.transaction_type === 'refund') ? 'refund' : entry.transaction_type;
+  const receiptCategory = receipts.find(row => row.category)?.category;
+  // What was bought decides the category. "Zelle to Sam" says nothing about it.
+  const category = item.category === undefined ? (reimbursement ? receiptCategory || entry.category : entry.category || receiptCategory) : item.category;
+  const kind = reimbursement ? { kind: 'reimbursement' } : {};
   const guarded = [];
   for (const row of receipts) if (await isProtected(client, row.id)) guarded.push(row);
   if (guarded.length) {
     // A receipt that already paid a bill has to stay; fold the statement line into it.
     const receipt = receipts[0];
-    if (receipts.length > 1 || difference || !isStatementRow(entry) || await isProtected(client, entry.id)) throw fail('This receipt is linked to a paid bill or another entry. Unlink it first, then match it here.');
-    const previous = { keeper: valuesOf(receipt), duplicate: valuesOf(entry) };
+    if (receipts.length > 1 || difference || !(reimbursement || isStatementRow(entry)) || await isProtected(client, entry.id)) throw fail('This receipt is linked to a paid bill or another entry. Unlink it first, then match it here.');
+    const previous = { ...kind, keeper: valuesOf(receipt), duplicate: valuesOf(entry) };
     await approve(client, receipt, { category, exception: null, adminUserId });
-    await link(client, { duplicate: entry, keeper: receipt, reason: 'Statement line matched to its receipt', previous, adminUserId });
+    await link(client, { duplicate: entry, keeper: receipt, reason: reimbursement ? 'Reimbursement matched to the purchase' : 'Statement line matched to its receipt', previous, adminUserId });
     return;
   }
   // The bank's amount and date are what actually happened, so the statement line stays.
   const keeper = existing.rows[0]?.previous_values?.keeper || valuesOf(entry);
   await approve(client, entry, { category, type: type === entry.transaction_type ? undefined : type, exception: null, adminUserId });
-  for (const row of receipts) await link(client, { duplicate: row, keeper: entry, reason: difference ? `Receipt matched; bank amount differs by ${(Math.abs(difference) / 100).toFixed(2)}` : 'Receipt matched to its statement line', previous: { keeper, duplicate: valuesOf(row) }, adminUserId });
+  for (const row of receipts) await link(client, { duplicate: row, keeper: entry, reason: reimbursement ? 'Purchase matched to its reimbursement' : difference ? `Receipt matched; bank amount differs by ${(Math.abs(difference) / 100).toFixed(2)}` : 'Receipt matched to its statement line', previous: { ...kind, keeper, duplicate: valuesOf(row) }, adminUserId });
 }
 
 async function applyItem(client, item, adminUserId, livemode) {
@@ -125,6 +140,7 @@ async function applyItem(client, item, adminUserId, livemode) {
   if (item.category != null && (typeof item.category !== 'string' || item.category.length > 100)) throw fail('Choose a category from your list.', 400);
   const category = Object.hasOwn(item, 'category') ? item.category : undefined;
   if (item.action === 'receipt') return matchReceipts(client, item, adminUserId);
+  if (item.action === 'reimbursement') return matchReceipts(client, item, adminUserId, true);
   if (item.action === 'approve') return approve(client, await lockEntry(client, item.lineId), { category, adminUserId });
   if (item.action === 'transfer') return approve(client, await lockEntry(client, item.lineId), { type: 'transfer', category: null, adminUserId });
   if (item.action === 'income' || item.action === 'refund') {
@@ -289,6 +305,33 @@ export function registerMatchingRoutes(app, { pool, notify = () => {}, askAi = c
         accounts: coverage.accountsFor(year) });
     } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; }
     finally { client.release(); }
+  });
+
+  // Everything this entry could be linked to as a reimbursement, from either side.
+  routes.get('/api/bookkeeping/reimbursements/:id', async (req, res) => {
+    const { rows, links } = await inTransaction(pool, async client => {
+      if (!(await matchingReady(client))) throw fail(`One-time setup needed: run ${MATCHING_MIGRATION} on the database.`, 503);
+      return loadMatchData(client);
+    });
+    const byId = new Map(rows.map(row => [String(row.id), row])), entry = byId.get(String(req.params.id));
+    if (!entry || !active(entry)) throw fail('This entry was already changed. Refresh and try again.', 404);
+    // Skip purchases that were already paid, and payments that already have their own receipt.
+    const paid = new Set(), settled = new Set();
+    for (const item of links) {
+      const keeper = String(item.keeper_transaction_id), other = byId.get(String(item.duplicate_transaction_id));
+      if (isReimbursement(item) || (other && isStatementRow(other))) paid.add(keeper);
+      if (!isReimbursement(item) && other && isReceiptRow(other)) settled.add(keeper);
+    }
+    const isPurchase = row => isReceiptRow(row) && row.transaction_type === 'expense' && !paid.has(String(row.id));
+    const looksPaid = row => /reimburs|pay ?back|paid back|zelle|venmo/i.test(`${row.vendor} ${row.description}`);
+    // A store receipt is a purchase, unless it is a screenshot of the payment itself.
+    const isPayment = row => canReimburse(row) && row.document_type !== 'tax_document' && (!['receipt', 'invoice'].includes(row.document_type) || looksPaid(row)) && !settled.has(String(row.id));
+    const roles = [...(isPurchase(entry) ? ['purchase'] : []), ...(isPayment(entry) ? ['payment'] : [])];
+    if (!roles.length) throw fail('This entry is already matched, or it is not money you spent. Undo its match first.');
+    const others = rows.filter(row => active(row) && row !== entry && cents(row.total) > 0 && code(row) === code(entry));
+    const list = test => others.filter(test).map(row => ({ ...brief(row), type: 'expense' }));
+    return res.json({ entry: { ...brief(entry), type: 'expense' }, roles, role: looksPaid(entry) && roles.includes('payment') ? 'payment' : roles[0],
+      purchases: roles.includes('payment') ? list(isPurchase) : [], payments: roles.includes('purchase') ? list(isPayment) : [] });
   });
 
   // Each line is saved on its own, so one stale line cannot undo the others.

@@ -436,6 +436,7 @@ Then run `sql/2026-12-30_bookkeeping_statement_matching.sql`. It only adds colum
    - **No receipt**: upload one, choose one, or say why there isn't one. **Check with AI** asks ChatGPT to look for a receipt first.
    - **Possible copies**: the same line or receipt found in two files.
    - **Extra receipts**: receipts with no statement line yet, or paid in cash.
+   - **Paid someone back?** When someone buys with their own card and you reimburse them, both entries would count. Open either one in **All transactions** and choose **Link reimbursement** (or **Paid someone back** in Match), then pick the other. One payment can cover several purchases. Only the payment counts, on the day it was paid, with the purchase's category and receipt. Undo it in the Match history.
 3. **Send the tax package.** Choose the year and download one ZIP: an Excel workbook, receipts sorted by category, statements by account, and tax documents. Email or share the ZIP yourself; the app does not send it. Unfinished items are listed for the preparer and are not in the totals.
 
 **Home** shows which months have a statement on file for each account. Through April it opens on last year.

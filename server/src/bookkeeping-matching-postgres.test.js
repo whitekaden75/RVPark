@@ -33,9 +33,9 @@ async function withDatabase(t, work, { migrate = true } = {}) {
     const app = Object.fromEntries(['get', 'post', 'patch', 'delete'].map(method => [method, (path, ...list) => handlers.set(`${method} ${path}`, list.at(-1))]));
     const ai = { calls: [], answer: () => new Map() };
     registerMatchingRoutes(app, { pool, notify: event => events.push(event.reason), askAi: async question => { ai.calls.push(question); return ai.answer(question); } });
-    const call = async (route, body = {}, query = {}) => {
+    const call = async (route, body = {}, query = {}, params = {}) => {
       const res = { statusCode: 200, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } };
-      await handlers.get(route)({ body, query, params: {}, adminUser: { id: 7 } }, res);
+      await handlers.get(route)({ body, query, params, adminUser: { id: 7 } }, res);
       return { status: res.statusCode, ...res.body };
     };
     const add = async (documentId, vendor, total, extra = {}) => {
@@ -183,3 +183,51 @@ test('the screen explains the one-time setup, and old matches can still be undon
   const client = await pool.connect(); try { await undoConsolidation(client, link.id); } finally { client.release(); }
   assert.equal((await get(a)).status, 'approved');
 }, { migrate: false }));
+
+test('a personal purchase and its reimbursement count as one expense, and undo restores both', options, t => withDatabase(t, async ({ pool, add, get, confirm, undo, expenses, board, call }) => {
+  const slip = await add(2, 'The Home Depot', 120, { category: 'Repairs', status: 'approved' });
+  // Weeks later, a different name, and the bank called it a transfer.
+  const zelle = await add(1, 'ZELLE TO SAM', 120, { transaction_type: 'transfer', transaction_date: '2026-11-20' });
+  await pool.query("UPDATE bookkeeping_transactions SET receipt_exception='other_account' WHERE id=$1", [slip]);
+  const options = await call('get /api/bookkeeping/reimbursements/:id', {}, {}, { id: zelle });
+  assert.deepEqual([options.roles, options.role, options.purchases.map(row => row.id)], [['payment'], 'payment', [String(slip)]]);
+  assert.deepEqual((await call('get /api/bookkeeping/reimbursements/:id', {}, {}, { id: slip })).payments.map(row => row.id), [String(zelle)]);
+  assert.equal((await confirm({ action: 'reimbursement', lineId: zelle, receiptIds: [slip] })).saved, 1);
+  assert.equal(await expenses(), 120);
+  const kept = await get(zelle);
+  assert.deepEqual([kept.status, kept.transaction_type, kept.category, (await get(slip)).status], ['approved', 'expense', 'Repairs', 'void']);
+  const line = (await board()).lines[0]; assert.equal(line.state, 'done'); assert.equal(line.receipts[0].paidBack, true);
+  await undo(zelle);
+  assert.deepEqual([(await get(zelle)).status, (await get(zelle)).transaction_type, (await get(slip)).status, (await get(slip)).receipt_exception], ['pending', 'transfer', 'approved', 'other_account']);
+  assert.equal(await expenses(), 120);
+}));
+
+test('two entries typed by hand can be linked, and the statement line can still match later', options, t => withDatabase(t, async ({ pool, add, get, confirm, undo, expenses, call }) => {
+  await pool.query('ALTER TABLE bookkeeping_transactions ALTER COLUMN document_id DROP NOT NULL');
+  const bought = await add(null, 'Grange', 30, { status: 'approved' }), more = await add(null, 'Lowes', 20, { status: 'approved' }), paid = await add(null, 'Reimburse Sam', 50, { status: 'approved' });
+  assert.equal(await expenses(), 100);
+  const options = await call('get /api/bookkeeping/reimbursements/:id', {}, {}, { id: paid });
+  assert.deepEqual([options.roles, options.role], [['purchase', 'payment'], 'payment']);
+  assert.equal((await confirm({ action: 'reimbursement', lineId: paid, receiptIds: [bought, more] })).saved, 1);
+  assert.equal(await expenses(), 50);
+  const bank = await add(1, 'ZELLE SAM', 50);
+  assert.equal((await confirm({ action: 'receipt', lineId: bank, receiptIds: [paid] })).saved, 1);
+  assert.equal(await expenses(), 50);
+  await undo(bank); await undo(paid);
+  assert.equal(await expenses(), 100);
+  for (const id of [bought, more, paid]) assert.equal((await get(id)).status, 'approved');
+}));
+
+test('reimbursements refuse money coming in, uneven amounts, and a purchase that is already paid', options, t => withDatabase(t, async ({ pool, add, confirm, expenses, call }) => {
+  const slip = await add(2, 'Depot', 40, { status: 'approved' }), deposit = await add(1, 'DEPOSIT', 40, { transaction_type: 'income' }), payment = await add(1, 'CHECK 10', 45);
+  assert.match((await confirm({ action: 'reimbursement', lineId: deposit, receiptIds: [slip] })).message, /left your account/);
+  assert.match((await confirm({ action: 'reimbursement', lineId: payment, receiptIds: [slip] })).message, /amounts are different/);
+  // This receipt paid a bill, so it stays and the payment folds into it.
+  const billed = await add(2, 'Plumber', 90, { status: 'approved' }), first = await add(1, 'ZELLE A', 90), second = await add(1, 'ZELLE B', 90);
+  await pool.query("INSERT INTO bookkeeping_bills (vendor,bill_date,due_date,amount,status,paid_transaction_id,created_by_admin_user_id) VALUES ('Plumber','2026-10-01','2026-10-02',90,'paid',$1,7)", [billed]);
+  assert.equal((await confirm({ action: 'reimbursement', lineId: first, receiptIds: [billed] })).saved, 1);
+  assert.equal(await expenses(), 130);
+  // A second payment is real money out and must not disappear.
+  assert.match((await confirm({ action: 'reimbursement', lineId: second, receiptIds: [billed] })).message, /already matched to a payment/);
+  assert.ok(!(await call('get /api/bookkeeping/reimbursements/:id', {}, {}, { id: second })).purchases.some(row => row.id === String(billed)));
+}));

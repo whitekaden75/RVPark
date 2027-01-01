@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from '@mui/material';
-import { AI_BATCH, aiResult, aiStatus, closest, confirmItem, exceptionLabel, firstOpenView, matchViews, noReceiptReasons, progress, rowsForView } from './statement-matching.js';
+import { AI_BATCH, aiResult, aiStatus, closest, confirmItem, day, exceptionLabel, firstOpenView, matchViews, money, noReceiptReasons, progress, rowsForView } from './statement-matching.js';
 
-const money = (value, currency = 'USD') => { try { return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(Number(value || 0)); } catch { return `${currency} ${Number(value || 0).toFixed(2)}`; } };
-const day = value => value ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T12:00:00Z`)) : 'No date';
 const PAGE = 50;
 
 function CategoryPicker({ value, categories, type, onChange, disabled }) {
@@ -18,7 +16,7 @@ function UploadButton({ children, onFile, disabled, primary }) {
   return <label className={`fin-button ${primary ? 'fin-primary' : ''} ${disabled ? 'match-disabled' : ''}`}>{children}<input type="file" hidden accept="application/pdf,image/jpeg,image/png,image/webp" disabled={disabled} onChange={event => { const [file] = event.target.files; event.target.value = ''; if (file) onFile(file); }}/></label>;
 }
 
-function Picker({ target, rows, empty, action, onPick, onView, disabled, multiple = false }) {
+export function Picker({ target, rows, empty, action, onPick, onView, disabled, multiple = false }) {
   const [search, setSearch] = useState(''), [picked, setPicked] = useState([]);
   const found = useMemo(() => closest(target, rows, search), [target, rows, search]);
   const total = picked.reduce((sum, id) => sum + Number(rows.find(row => row.id === id)?.amount || 0), 0);
@@ -36,7 +34,7 @@ function Picker({ target, rows, empty, action, onPick, onView, disabled, multipl
   </div>;
 }
 
-function LineOptions({ line, receipts, category, saving, act, attach, onEdit, onView }) {
+function LineOptions({ line, receipts, category, saving, act, attach, onEdit, onView, onReimburse }) {
   const incoming = ['income', 'refund'].includes(line.type), transfer = line.type === 'transfer';
   const chosen = category === undefined ? {} : { category };
   return <div className="match-options">
@@ -47,6 +45,7 @@ function LineOptions({ line, receipts, category, saving, act, attach, onEdit, on
       {incoming || transfer ? <button type="button" className="fin-button" disabled={saving} onClick={() => act([{ action: 'income', lineId: line.id, ...(category ? { category } : {}) }], 'Recorded as income.')}>New income</button> : null}
       {incoming ? <button type="button" className="fin-button" disabled={saving} onClick={() => act([{ action: 'refund', lineId: line.id, ...chosen }], 'Recorded as a refund.')}>Refund from a store</button> : null}
       <button type="button" className="fin-button" disabled={saving} onClick={() => act([{ action: 'transfer', lineId: line.id }], 'Marked as a transfer.')}>Transfer between accounts</button>
+      {!incoming ? <button type="button" className="fin-button" disabled={saving} onClick={() => onReimburse(line.entryId || line.id)}>Paid someone back</button> : null}
       {!incoming && !transfer ? noReceiptReasons.map(([reason, title]) => <button type="button" className="fin-button" key={reason} disabled={saving} onClick={() => act([{ action: 'no_receipt', lineId: line.id, reason, ...chosen }], 'Recorded without a receipt.')}>{title}</button>) : null}
       <button type="button" className="fin-text-button" disabled={saving} onClick={() => onEdit(line.entryId || line.id)}>Edit this line</button>
     </div></section>
@@ -57,7 +56,7 @@ function Evidence({ line, onView }) {
   const suggestion = line.suggestion, done = line.state === 'done';
   if (done || suggestion?.kind === 'approve') {
     if (line.stripe) return <><span className="match-label">Stripe deposit</span><strong>Already counted as guest payments</strong>{line.stripe.date ? <small>Sent {day(line.stripe.date)}</small> : null}</>;
-    if (line.receipts.length) return <><span className="match-label">Receipt</span>{line.receipts.map(row => <span className="match-receipt" key={row.id}><strong>{row.vendor || 'Receipt'}</strong><small>{day(row.date)} · {money(row.amount, row.currency)}{row.documentId ? <> · <button type="button" className="fin-text-button" onClick={() => onView(row)}>View</button></> : ' · Entered by hand'}</small></span>)}</>;
+    if (line.receipts.length) return <><span className="match-label">{line.receipts.some(row => row.paidBack) ? 'Paid back for' : 'Receipt'}</span>{line.receipts.map(row => <span className="match-receipt" key={row.id}><strong>{row.vendor || 'Receipt'}</strong><small>{day(row.date)} · {money(row.amount, row.currency)}{row.documentId ? <> · <button type="button" className="fin-text-button" onClick={() => onView(row)}>View</button></> : ' · Entered by hand'}</small></span>)}</>;
     return <><span className="match-label">{line.type === 'expense' ? 'No receipt' : line.type === 'transfer' ? 'Transfer' : line.type === 'income' ? 'Income' : line.type === 'refund' ? 'Refund' : 'Adjustment'}</span><strong>{line.type === 'expense' ? exceptionLabel(line.exception) : line.type === 'transfer' ? 'Not income or an expense' : line.category || 'No category'}</strong></>;
   }
   if (suggestion?.ai) return <><span className="match-label">Suggested by ChatGPT</span>{suggestion.receipts.map(row => <span className="match-receipt" key={row.id}><strong>{row.vendor || 'Unknown'} · {money(row.amount, row.currency)}</strong><small>{day(row.date)}{row.documentId ? <> · <button type="button" className="fin-text-button" onClick={() => onView(row)}>View receipt</button></> : ' · Entered by hand'}</small></span>)}
@@ -68,7 +67,7 @@ function Evidence({ line, onView }) {
   return <><span className="match-label">Receipt</span><strong>None found</strong>{line.status === 'approved' ? <small>Already in your books. Only the receipt is missing.</small> : null}</>;
 }
 
-export default function MatchWorkspace({ board, error, loading, statement, setStatement, view, setView, apiRequest, categories, reload, onEdit, onView, history }) {
+export default function MatchWorkspace({ board, error, loading, statement, setStatement, view, setView, apiRequest, categories, reload, onEdit, onView, onReimburse, history }) {
   const [saving, setSaving] = useState(false), [notice, setNotice] = useState(null), [open, setOpen] = useState(null), [limit, setLimit] = useState(PAGE);
   const [chosen, setChosen] = useState({}), [skipped, setSkipped] = useState([]), [picked, setPicked] = useState([]), [reason, setReason] = useState('');
   const [checking, setChecking] = useState(null), stopChecking = useRef(false), currentView = useRef(null);
@@ -165,7 +164,7 @@ export default function MatchWorkspace({ board, error, loading, statement, setSt
           if (current === 'receipts') return <li className="match-row" key={row.id}><div className="match-side"><span className="match-label">{row.documentId ? 'Receipt' : 'Entered by hand'}</span><strong>{row.vendor || 'Unknown'}</strong><small>{day(row.date)}{row.documentId ? <> · <button type="button" className="fin-text-button" onClick={() => onView(row)}>View</button></> : null}</small></div><strong className="match-amount">{money(row.amount, row.currency)}</strong>
             <div className="match-side"><small>{row.status === 'approved' ? 'Already in your books. If it shows up on a statement later, we will suggest the match.' : 'Not in your books yet.'}</small><CategoryPicker value={categoryOf(row)} type={row.type} categories={categories} disabled={saving} onChange={value => setCategory(row.id, value)}/></div>
             <div className="match-actions"><button type="button" className="fin-button fin-primary" disabled={saving} onClick={() => act([{ action: 'cash_receipt', receiptId: row.id, reason: 'paid_cash', category: categoryOf(row) }], 'Recorded as paid in cash.')}>Paid in cash</button><button type="button" className="fin-button" aria-expanded={open === row.id} disabled={saving} onClick={() => toggle(row.id)}>{open === row.id ? 'Close' : 'Find its statement line'}</button><button type="button" className="fin-text-button" disabled={saving} onClick={() => onEdit(row.id)}>Edit</button></div>
-            {open === row.id ? <div className="match-options"><section><h4>Choose the statement line</h4><Picker target={row} rows={openLines} empty="No open statement lines. Upload the statement that shows this payment." action="Match to this line" disabled={saving} onPick={([lineId]) => act([{ action: 'receipt', lineId, receiptIds: [row.id], allowDifference: true, category: categoryOf(row) }], 'Receipt matched.')}/></section><section><h4>Paid another way?</h4><button type="button" className="fin-button" disabled={saving} onClick={() => act([{ action: 'cash_receipt', receiptId: row.id, reason: 'other_account', category: categoryOf(row) }], 'Recorded.')}>Paid from an account we don’t upload</button></section></div> : null}</li>;
+            {open === row.id ? <div className="match-options"><section><h4>Choose the statement line</h4><Picker target={row} rows={openLines} empty="No open statement lines. Upload the statement that shows this payment." action="Match to this line" disabled={saving} onPick={([lineId]) => act([{ action: 'receipt', lineId, receiptIds: [row.id], allowDifference: true, category: categoryOf(row) }], 'Receipt matched.')}/></section><section><h4>Paid another way?</h4><button type="button" className="fin-button" disabled={saving} onClick={() => act([{ action: 'cash_receipt', receiptId: row.id, reason: 'other_account', category: categoryOf(row) }], 'Recorded.')}>Paid from an account we don’t upload</button>{row.type === 'expense' ? <> <button type="button" className="fin-button" disabled={saving} onClick={() => onReimburse(row.id)}>We paid someone back for it</button></> : null}</section></div> : null}</li>;
           const needsCategory = !['transfer', 'adjustment'].includes(row.type) && !['stripe', 'fix'].includes(row.suggestion?.kind) && row.state !== 'done';
           return <li className="match-row" key={row.id}>
             <div className="match-side match-statement">{current === 'sure' ? <input type="checkbox" aria-label={`Confirm ${row.vendor}`} checked={!skipped.includes(row.id)} disabled={saving} onChange={event => setSkipped(list => event.target.checked ? list.filter(id => id !== row.id) : [...list, row.id])}/> : current === 'missing' ? <input type="checkbox" aria-label={`Select ${row.vendor}`} checked={picked.includes(row.id)} disabled={saving} onChange={event => setPicked(list => event.target.checked ? [...list, row.id] : list.filter(id => id !== row.id))}/> : null}
@@ -173,7 +172,7 @@ export default function MatchWorkspace({ board, error, loading, statement, setSt
             <strong className={`match-amount ${['income', 'refund'].includes(row.type) ? 'match-in' : ''}`}>{['income', 'refund'].includes(row.type) ? '+' : ''}{money(row.amount, row.currency)}</strong>
             <div className="match-side"><Evidence line={row} onView={onView}/>{needsCategory ? <CategoryPicker value={categoryOf(row)} type={row.type} categories={categories} disabled={saving} onChange={value => setCategory(row.id, value)}/> : null}</div>
             <div className="match-actions">{lineActions(row)}</div>
-            {open === row.id && row.state !== 'done' ? <LineOptions line={row} receipts={availableReceipts} category={categoryOf(row) || undefined} saving={saving} act={act} attach={attach} onEdit={onEdit} onView={onView}/> : null}
+            {open === row.id && row.state !== 'done' ? <LineOptions line={row} receipts={availableReceipts} category={categoryOf(row) || undefined} saving={saving} act={act} attach={attach} onEdit={onEdit} onView={onView} onReimburse={onReimburse}/> : null}
           </li>;
         })}</ul> : <div className="fin-empty"><h3>{current === 'done' ? 'Nothing finished yet' : 'Nothing here'}</h3><p>{current === 'done' ? 'Lines move here as you confirm them.' : 'You’re caught up on this list.'}</p></div>}
         {rows.length > limit ? <button type="button" className="fin-button match-more" onClick={() => setLimit(value => value + PAGE)}>Show {Math.min(PAGE, rows.length - limit)} more</button> : null}

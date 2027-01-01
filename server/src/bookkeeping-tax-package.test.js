@@ -88,3 +88,13 @@ test('the download contains every file, and lists any that storage could not ret
   assert.match(files.get(`${root}/FILES THAT COULD NOT BE ADDED.txt`).toString(), /property tax\.pdf/);
   assert.ok(files.has(`${root}/Books.xlsx`) && files.has(`${root}/Read me first.txt`));
 });
+
+test('a reimbursed purchase is listed once, under the store, with its receipt', () => {
+  const list = [row(20, 1, { vendor: 'ZELLE TO SAM', total: '60.00' }), row(21, 2, { vendor: 'The Home Depot', total: '60.00', status: 'void' })];
+  const result = buildTaxPackage({ report: { ...buildFinanceReport({ from: '2026-01-01', to: '2026-12-31', transactions: list }), stripe: {} }, rows: list, payouts: [], documents, today: '2026-12-30',
+    links: [{ id: 1, duplicate_transaction_id: 21, keeper_transaction_id: 20, previous_values: { kind: 'reimbursement' } }] });
+  const [only, ...rest] = sheet(result, 'Expenses').rows.filter(item => item[8]);
+  assert.equal(rest.length, 0);
+  assert.deepEqual([only[2], only[3], only[4]], ['The Home Depot', 'Reimbursement (ZELLE TO SAM, The Home Depot)', 60]);
+  assert.ok(only[6].link);
+});

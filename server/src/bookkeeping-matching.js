@@ -159,7 +159,7 @@ const typicalCategories = (rows, common) => {
   };
 };
 
-const brief = row => ({
+export const brief = row => ({
   id: String(row.id), documentId: row.document_id == null ? null : String(row.document_id), filename: row.source_filename || null,
   date: dateKey(row.transaction_date) || null, vendor: row.vendor || null, description: row.description || null,
   amount: Number(row.total || 0), currency: currency(row), type: row.transaction_type, category: row.category || null,
@@ -287,7 +287,7 @@ export function buildMatchBoard({ rows = [], links = [], payouts = [] }) {
   const outputLines = lines.map(line => {
     const { row, entry, receipts, stripe } = line;
     const base = { ...brief(row), entryId: entry ? String(entry.id) : null, status: entry ? entry.status : 'approved', type: entry ? entry.transaction_type : 'transfer', category: entry?.category || null,
-      exception: entry?.receipt_exception || null, receipts: receipts.map(brief), stripe, suggestion: null, others: [], state: 'done' };
+      exception: entry?.receipt_exception || null, receipts: receipts.map(item => ({ ...brief(item), ...(linkByDuplicate.get(String(item.id))?.previous_values?.kind === 'reimbursement' ? { paidBack: true } : {}) })), stripe, suggestion: null, others: [], state: 'done' };
     base.suggestedCategory = entry ? usualCategory(row) || receipts.find(item => item.category)?.category || entry.category || null : null;
     if (!entry) return base;
     const duplicate = duplicateOf.get(String(row.id));
